@@ -1,0 +1,17 @@
+# 库文件必须按二进制处理：行尾转换一次库就打不开。
+*.sqlite binary
+*.ico binary
+*.png binary
+*.zip binary
+
+# 文本统一入库为 LF（Windows 检出仍可保持原样）。
+* text=auto
+*.md text eol=lf
+*.cpp text eol=lf
+*.h text eol=lf
+*.txt text eol=lf
+*.yml text eol=lf
+*.cmake text eol=lf
+CMakeLists.txt text eol=lf
+*.ps1 text eol=crlf
+*.rc text eol=crlf

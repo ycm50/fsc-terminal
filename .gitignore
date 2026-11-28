@@ -1,0 +1,26 @@
+# build outputs. Listed explicitly: "build-*" would also swallow build-tools/,
+# which is source (installer resource templates), not output.
+/build/
+/build-static/
+/build-cmake/
+/build-ci/
+/build-verify/
+*.o
+*.obj
+*.exe
+*.pdb
+*.ilk
+
+# local scratch. ALL probe scripts, screenshots and throwaway tests go here —
+# never into the project root and never outside the workspace.
+tmpscripts/
+.vs/
+.vscode/
+cmake-build-*/
+
+# 仓库内的开发知识库：.kb/ 是库本体，必须入库；
+# .kb-rag/ 是插件的本机 scope/depth 状态，必须忽略。
+.kb-rag/
+
+# 安装器/探针产物
+dist/

@@ -1,0 +1,235 @@
+name: build
+
+# 只产出可执行二进制（fsc.exe + fsc-setup.exe），不做镜像、不跑测试。
+# 只有手动触发（workflow_dispatch）；tag 必须先填，且所有构建成功后才发布。
+#
+# 与 build.yml 参考实现一致的三条约定：
+#   1. plan job 从 CMakeLists.txt 的 FSC_ARCHES 读架构清单，新增目标只改那一行；
+#   2. 编译缓存按「架构 + 源码指纹」做 key，不用 github.sha，改 README 不冷启动；
+#   3. release 用一条 gh release create 同时建立 tag 与 release，避免两者错位。
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "发布 tag（必须等全部构建成功后才会创建或覆盖），例如 v0.1.0"
+        required: true
+        type: string
+      arches:
+        description: "编译哪些 Windows 架构（all = 清单里每一个各出一个压缩包）"
+        required: true
+        default: all
+        type: choice
+        # 与 CMakeLists.txt 的 FSC_ARCHES 保持一致；plan 会再校验一次，
+        # 选了清单外的架构直接报错。
+        # 说明：arm64 走 MSYS2 CLANG64（aarch64 clang 工具链），x86_64 走 UCRT64。
+        options:
+          - all
+          - x86_64
+          - aarch64
+
+# 手动发布不允许被「再点一次 Run」掐断：同一 ref 的第二次触发会让旧运行直接失败。
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # 决定这次要编哪些架构。唯一真相来源是 CMakeLists.txt：
+  #   set(FSC_ARCHES x86_64 aarch64)
+  # ---------------------------------------------------------------------------
+  plan:
+    name: plan
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.list.outputs.matrix }}
+      src_hash: ${{ steps.list.outputs.src_hash }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: list
+        run: |
+          set -euo pipefail
+          # tr -d '\r' 先去掉 CR：Windows checkout（core.autocrlf）会在行尾留 CR，
+          # 带锚点的 sed 模式就永远匹配不上。
+          all="$(tr -d '\r' < CMakeLists.txt | sed -n 's/^set(FSC_ARCHES \(.*\))$/\1/p' | tail -1)"
+          [ -n "$all" ] || { echo '::error::FSC_ARCHES not found in CMakeLists.txt'; exit 1; }
+          case "${{ inputs.arches }}" in
+            all) list="$all" ;;
+            *)
+              list="${{ inputs.arches }}"
+              case " $all " in
+                *" $list "*) ;;
+                *) echo "::error::$list is not in FSC_ARCHES ($all)"; exit 1 ;;
+              esac
+              ;;
+          esac
+
+          # 架构 -> MSYS2 子系统 / 工具链前缀。只写一次，直接生成完整组合：
+          # 故意不用 matrix.include 去「补」字段，include 的合并规则依赖是否与
+          # 已有取值冲突，很容易写出多出或缺失的组合。
+          entry() {
+            case "$1" in
+              x86_64)  echo "{\"arch\":\"x86_64\",\"msystem\":\"UCRT64\",\"prefix\":\"ucrt64\",\"pkg\":\"ucrt-x86_64\",\"suffix\":\"windows-x86_64\",\"runner\":\"windows-2022\"}" ;;
+              # CLANGARM64 packages are aarch64 binaries: they only run on an arm64
+              # runner, so this cell needs windows-11-arm rather than an x64 host.
+              aarch64) echo "{\"arch\":\"aarch64\",\"msystem\":\"CLANGARM64\",\"prefix\":\"clangarm64\",\"pkg\":\"clang-aarch64\",\"suffix\":\"windows-arm64\",\"runner\":\"windows-11-arm\"}" ;;
+              *) echo "::error::no toolchain mapping for $1"; exit 1 ;;
+            esac
+          }
+          combos=""
+          for arch in $list; do
+            item="$(entry "$arch")"
+            [ -n "$combos" ] && combos="$combos,"
+            combos="$combos$item"
+          done
+          echo "matrix=[$combos]" >> "$GITHUB_OUTPUT"
+
+          # 源码指纹：只对被编译的东西取哈希，不用 github.sha。
+          # ccache/sccache 本来就按内容寻址，多出来的 sha 不提供正确性，
+          # 却会让每个 commit 都冷启动整个矩阵。
+          src_hash="$( { git ls-tree -r HEAD -- src assets build-tools CMakeLists.txt 2>/dev/null || true; } \
+                       | LC_ALL=C sort | sha256sum | cut -c1-16)"
+          echo "src_hash=$src_hash" >> "$GITHUB_OUTPUT"
+          echo "source fingerprint: $src_hash"
+          echo "building: $list"
+
+  # ---------------------------------------------------------------------------
+  # Windows 构建（MSYS2；CMake 只支持 MinGW 工具链，MSVC 会拒绝）。
+  #
+  # 不要给 cmake --build 传 -j：Ninja 默认值已是可用核心数 + 2，手工传不会更快。
+  # 用 sccache 而不是 ccache：MSYS2 的 ccache 会因为 CMake 传的 Windows 风格
+  # 编译器路径而报 “Could not find compiler … in PATH”。
+  # ---------------------------------------------------------------------------
+  windows:
+    name: ${{ matrix.suffix }}
+    needs: plan
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up MSYS2 (${{ matrix.msystem }})
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: ${{ matrix.msystem }}
+          update: false
+          install: >-
+            mingw-w64-${{ matrix.pkg }}-gcc
+            mingw-w64-${{ matrix.pkg }}-cmake
+            mingw-w64-${{ matrix.pkg }}-ninja
+            mingw-w64-${{ matrix.pkg }}-openssl
+            mingw-w64-${{ matrix.pkg }}-zlib
+            mingw-w64-${{ matrix.pkg }}-libssh2
+            mingw-w64-${{ matrix.pkg }}-binutils
+            mingw-w64-${{ matrix.pkg }}-sccache
+
+      # 正确性不依赖这个 key：sccache 对整个命令行取哈希（含宏定义），
+      # key 只决定先恢复哪批条目。用 "--" 分隔符是有意的：restore-keys 是
+      # 前缀匹配，普通 "-" 会跨到别的架构上去。
+      - name: Restore compiler cache
+        uses: actions/cache@v4
+        with:
+          path: C:\sccache
+          key: sccache-${{ matrix.suffix }}--${{ needs.plan.outputs.src_hash }}
+          restore-keys: |
+            sccache-${{ matrix.suffix }}--
+
+      - name: Configure and build
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          export SCCACHE_DIR='C:/sccache'
+          export SCCACHE_CACHE_SIZE=100M
+          mkdir -p "$SCCACHE_DIR"
+          # sccache is a native Windows binary: SCCACHE_DIR must be a Windows
+          # path, the MSYS /c/... form is not understood.
+          #
+          # setup-msys2 installs MSYS2 under the runner temp dir
+          # (D:/a/_temp/msys64), NOT C:\msys64, so the prefix must not be
+          # hard-coded. $MINGW_PREFIX is exported by the action inside the
+          # msys2 shell; take windres and the compiler from the same place.
+          prefix="$MINGW_PREFIX"
+          echo "prefix: $prefix"
+          cxx="$prefix/bin/g++.exe"
+          [ -x "$cxx" ] || cxx="$prefix/bin/clang++.exe"
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+                -DCMAKE_CXX_COMPILER="$cxx" \
+                -DMINGW_PREFIX="$prefix" \
+                -DCMAKE_PREFIX_PATH="$prefix" \
+                -DCMAKE_RC_COMPILER="$prefix/bin/windres.exe"
+          cmake --build build
+          sccache --show-stats | grep -E "Cache hits|Cache misses|hits rate" || true
+
+      - name: Collect artifact
+        shell: msys2 {0}
+        run: |
+          mkdir -p dist
+          cp build/fsc.exe build/fsc-setup.exe dist/
+          cd dist
+          sha256sum fsc.exe fsc-setup.exe > SHA256SUMS
+          cd ..
+          # 单文件安装包本身就能独立分发，压缩包只是方便一次拿走两个文件。
+          tar -a -c -f "fsc-${{ matrix.suffix }}.zip" -C dist fsc.exe fsc-setup.exe SHA256SUMS
+          ls -l "fsc-${{ matrix.suffix }}.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fsc-${{ matrix.suffix }}
+          path: fsc-${{ matrix.suffix }}.zip
+          if-no-files-found: error
+
+  # ---------------------------------------------------------------------------
+  # 发布：仅手动，且必须所有构建都成功。只附二进制。
+  #
+  # 「无则建，有则覆盖」：整条 release 连同 tag 一起删掉再重建，比「逐资产覆盖
+  # + 强推 tag」更不容易留下半成品状态（tag 已挪而 release 缺失）。
+  # ---------------------------------------------------------------------------
+  release:
+    name: release
+    needs: [plan, windows]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Package
+        run: |
+          set -euo pipefail
+          ls -l dist
+
+      - name: Publish release (create if missing, replace if present)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          # 只有 tag 没有 release（上一次发布中途失败留下的状态）：
+          # gh release create 会因为 tag 已存在而失败，所以先删掉这个孤儿 tag。
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "release $TAG exists -> delete it and its tag, then recreate"
+            gh release delete "$TAG" --yes --cleanup-tag
+          elif gh api "repos/$REPO/git/ref/tags/$TAG" >/dev/null 2>&1; then
+            echo "tag $TAG exists without a release -> drop the stale tag"
+            gh api -X DELETE "repos/$REPO/git/refs/tags/$TAG"
+          else
+            echo "release $TAG does not exist yet -> creating it"
+          fi
+          # --target 让 tag 落在本次 commit 上；release 与 tag 由这一次调用同时建立。
+          gh release create "$TAG" \
+            --title "FSC 终端 $TAG" \
+            --target "$GITHUB_SHA" \
+            --generate-notes \
+            dist/fsc-windows-*.zip
