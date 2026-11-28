@@ -11,7 +11,7 @@ fsc-setup.exe 是一个独立程序，把 fsc.exe（10.6 MB）作为 RCDATA 资�
 
 | 项 | 值 |
 | --- | --- |
-| 安装位置 | %LOCALAPPDATA%\Programs\fsc |
+| 安装位置 | 用户可选（界面编辑或浏览），默认 %LOCALAPPDATA%\Programs\fsc |
 | 权限 | per-user，不需要 UAC |
 | 桌面快捷方式 | 用 IShellLink 创建，IconLocation 指向 fsc.exe,0 |
 | 注册表 | **不写任何键** |
@@ -25,6 +25,7 @@ fsc-setup.exe 是一个独立程序，把 fsc.exe（10.6 MB）作为 RCDATA 资�
 | 开关 | 作用 |
 | --- | --- |
 | /silent | 静默安装（无界面） |
+| /dir=<路径> | 指定安装目录（配合 /silent） |
 | /uninstall | 卸载 |
 | /purge | 卸载时连配置一起删 |
 
@@ -37,3 +38,18 @@ fsc-setup.exe 是一个独立程序，把 fsc.exe（10.6 MB）作为 RCDATA 资�
 
 安装进行中 WM_CLOSE 必须直接忽略，否则会留下写了一半的安装目录。
 文件复制在工作线程里做，通过 PostMessage(WM_APP+1) 更新进度。
+
+## 安装目录的选择
+
+界面上「安装到」下面是一个**可编辑的路径框**加「浏览…」按钮，默认值是
+`%LOCALAPPDATA%\Programs\fsc`。用户可以直接改，也可以点浏览挑。
+
+静默模式用 `/dir=<路径>`。
+
+数据目录跟着 exe 走（`<安装目录>\data`），所以换安装目录时数据也跟着换。
+安装器会预建这个目录。
+
+## 布局的组织方式
+
+所有矩形由 `compute_geometry()` 一处算出，`paint()` 只负责画、`layout()` 只负责摆控件。
+这样自绘的文字和系统控件不会各算一套坐标而错位 —— 早期版本就是两套坐标互相压字。

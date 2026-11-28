@@ -168,19 +168,20 @@ jobs:
       - name: Collect artifact
         shell: msys2 {0}
         run: |
+          # Only the installer is published: it already embeds fsc.exe, so shipping
+          # the raw binary alongside it would just invite people to run an
+          # uninstalled copy.
           mkdir -p dist
-          cp build/fsc.exe build/fsc-setup.exe dist/
+          cp build/fsc-setup.exe "dist/fsc-setup-${{ matrix.suffix }}.exe"
           cd dist
-          sha256sum fsc.exe fsc-setup.exe > SHA256SUMS
+          sha256sum "fsc-setup-${{ matrix.suffix }}.exe" > SHA256SUMS
+          ls -l
           cd ..
-          # 单文件安装包本身就能独立分发，压缩包只是方便一次拿走两个文件。
-          tar -a -c -f "fsc-${{ matrix.suffix }}.zip" -C dist fsc.exe fsc-setup.exe SHA256SUMS
-          ls -l "fsc-${{ matrix.suffix }}.zip"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: fsc-${{ matrix.suffix }}
-          path: fsc-${{ matrix.suffix }}.zip
+          name: fsc-setup-${{ matrix.suffix }}
+          path: dist/
           if-no-files-found: error
 
   # ---------------------------------------------------------------------------
@@ -232,4 +233,5 @@ jobs:
             --title "FSC 终端 $TAG" \
             --target "$GITHUB_SHA" \
             --generate-notes \
-            dist/fsc-windows-*.zip
+            dist/fsc-setup-windows-*.exe
+            dist/SHA256SUMS

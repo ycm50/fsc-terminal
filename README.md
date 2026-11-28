@@ -70,7 +70,7 @@ tests/         ctest 用例（见 TEST_LIST.md）
 
 `build-static\fsc-setup.exe` 是自带主程序的单文件安装器，双击即可安装：
 
-- 装到 `%LOCALAPPDATA%\Programs\fsc`，**不需要管理员权限**
+- **安装目录可选**：界面里可直接编辑或用「浏览…」挑目录，默认 `%LOCALAPPDATA%\Programs\fsc`，**不需要管理员权限**
 - 自动创建桌面快捷方式
 - **不写注册表、不修改 PATH、不注册服务**
 - 卸载：`fsc-setup.exe /uninstall`（加 `/purge` 连配置一起删）
