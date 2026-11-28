@@ -125,6 +125,8 @@ struct WorkerContext {
   bool uninstall = false;
   bool desktop_shortcut = true;
   bool remove_config = false;
+  // Empty means "use the default" (%LOCALAPPDATA%\Programs\fsc).
+  std::wstring target_dir;
   std::wstring error;
   bool ok = false;
 };
@@ -138,9 +140,12 @@ void post_status(HWND window, const std::wstring& text, int percent) {
 DWORD WINAPI worker(LPVOID parameter) {
   auto* context = static_cast<WorkerContext*>(parameter);
 
+  const std::wstring target_dir =
+      context->target_dir.empty() ? install_dir() : context->target_dir;
+
   if (context->uninstall) {
     post_status(context->window, L"正在删除程序文件…", 25);
-    remove_tree(install_dir());
+    remove_tree(target_dir);
     post_status(context->window, L"正在删除桌面快捷方式…", 70);
     DeleteFileW((desktop_dir() + L"\\" + kLinkName).c_str());
     if (context->remove_config) {
@@ -161,7 +166,6 @@ DWORD WINAPI worker(LPVOID parameter) {
     return 0;
   }
 
-  const std::wstring target_dir = install_dir();
   const std::wstring exe_path = target_dir + L"\\" + kExeName;
   post_status(context->window, L"正在创建目录…", 15);
   if (!ensure_directory(target_dir)) {
@@ -208,6 +212,8 @@ struct InstallerState {
   HWND cancel_button = nullptr;
   HWND shortcut_check = nullptr;
   HWND config_check = nullptr;
+  HWND path_edit = nullptr;   // editable install directory
+  HWND browse_button = nullptr;
   std::wstring status = L"准备就绪";
   int percent = 0;
   bool busy = false;
@@ -216,16 +222,83 @@ struct InstallerState {
   WorkerContext worker_context;
 };
 
-void layout(InstallerState& state, const RECT& client) {
+struct Geometry {
+  RECT icon;
+  RECT title;
+  RECT subtitle;
+  RECT path_label;
+  RECT path_edit;
+  RECT browse;
+  RECT bar;
+  RECT status;
+  RECT footer;
+  RECT shortcut;
+  RECT install_button;
+  RECT cancel_button;
+};
+
+// One function decides every rectangle; paint() only draws what it returns, so the
+// hand-drawn text and the real child controls cannot drift apart.
+Geometry compute_geometry(const RECT& client, bool with_shortcut) {
+  Geometry g{};
   const int width = client.right - client.left;
-  const int button_width = ui::scale(100);
+  const int height = client.bottom - client.top;
+  const int margin = ui::scale(20);
+
+  g.icon = RECT{margin, ui::scale(18), margin + ui::scale(64), ui::scale(18) + ui::scale(64)};
+  const int text_left = g.icon.right + ui::scale(16);
+  g.title = RECT{text_left, ui::scale(18), width - margin, ui::scale(44)};
+  g.subtitle = RECT{text_left, ui::scale(42), width - margin, ui::scale(64)};
+
+  g.path_label = RECT{margin, ui::scale(84), width - margin, ui::scale(104)};
+  const int browse_width = ui::scale(66);
+  g.path_edit = RECT{margin, ui::scale(106), width - margin - browse_width - ui::scale(6),
+                     ui::scale(106) + ui::scale(26)};
+  g.browse = RECT{g.path_edit.right + ui::scale(6), ui::scale(106), width - margin,
+                  ui::scale(106) + ui::scale(26)};
+
+  g.bar = RECT{margin, ui::scale(142), width - margin, ui::scale(158)};
+  g.status = RECT{margin, ui::scale(162), width - margin, ui::scale(182)};
+  g.footer = RECT{margin, ui::scale(182), width - margin, ui::scale(202)};
+
   const int button_height = ui::scale(30);
-  const int gap = ui::scale(10);
-  int x = width - ui::scale(18) - button_width;
-  const int y = client.bottom - ui::scale(18) - button_height;
-  MoveWindow(state.cancel_button, x, y, button_width, button_height, TRUE);
-  x -= button_width + gap;
-  MoveWindow(state.install_button, x, y, button_width, button_height, TRUE);
+  const int button_width = ui::scale(100);
+  const int bottom = height - ui::scale(16) - button_height;
+  g.cancel_button =
+      RECT{width - margin - button_width, bottom, width - margin, bottom + button_height};
+  g.install_button = RECT{g.cancel_button.left - ui::scale(10) - button_width, bottom,
+                          g.cancel_button.left - ui::scale(10), bottom + button_height};
+
+  g.shortcut = RECT{margin, ui::scale(206), width - margin, ui::scale(206) + ui::scale(24)};
+  if (!with_shortcut) g.shortcut = RECT{0, 0, 0, 0};
+  return g;
+}
+
+void layout(InstallerState& state, const RECT& client) {
+  const Geometry g = compute_geometry(client, state.shortcut_check != nullptr);
+  if (state.path_edit) {
+    MoveWindow(state.path_edit, g.path_edit.left, g.path_edit.top,
+               g.path_edit.right - g.path_edit.left, g.path_edit.bottom - g.path_edit.top, TRUE);
+  }
+  if (state.browse_button) {
+    MoveWindow(state.browse_button, g.browse.left, g.browse.top,
+               g.browse.right - g.browse.left, g.browse.bottom - g.browse.top, TRUE);
+  }
+  HWND checkbox = state.shortcut_check ? state.shortcut_check : state.config_check;
+  if (checkbox) {
+    MoveWindow(checkbox, g.shortcut.left, g.shortcut.top, g.shortcut.right - g.shortcut.left,
+               g.shortcut.bottom - g.shortcut.top, TRUE);
+  }
+  if (state.install_button) {
+    MoveWindow(state.install_button, g.install_button.left, g.install_button.top,
+               g.install_button.right - g.install_button.left,
+               g.install_button.bottom - g.install_button.top, TRUE);
+  }
+  if (state.cancel_button) {
+    MoveWindow(state.cancel_button, g.cancel_button.left, g.cancel_button.top,
+               g.cancel_button.right - g.cancel_button.left,
+               g.cancel_button.bottom - g.cancel_button.top, TRUE);
+  }
 }
 
 void paint(HWND window, InstallerState& state, HDC dc) {
@@ -234,44 +307,34 @@ void paint(HWND window, InstallerState& state, HDC dc) {
   GetClientRect(window, &client);
   ui::fill_rect(dc, client, colors.background_panel);
 
-  // The icon comes from the embedded resource; nothing is drawn from scratch.
-  HICON icon = static_cast<HICON>(
-      LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1), IMAGE_ICON,
-                 ui::scale(64), ui::scale(64), LR_DEFAULTCOLOR));
+  const Geometry g = compute_geometry(client, state.shortcut_check != nullptr);
+
+  HICON icon = static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1),
+                                             IMAGE_ICON, g.icon.right - g.icon.left,
+                                             g.icon.bottom - g.icon.top, LR_DEFAULTCOLOR));
   if (icon) {
-    DrawIconEx(dc, ui::scale(22), ui::scale(22), icon, ui::scale(64), ui::scale(64), 0, nullptr,
-               DI_NORMAL);
+    DrawIconEx(dc, g.icon.left, g.icon.top, icon, g.icon.right - g.icon.left,
+               g.icon.bottom - g.icon.top, 0, nullptr, DI_NORMAL);
     DestroyIcon(icon);
   }
 
-  ui::draw_text(dc, kAppName,
-                RECT{ui::scale(104), ui::scale(22), client.right - ui::scale(20), ui::scale(48)},
-                colors.text, ui::default_font(true),
+  ui::draw_text(dc, kAppName, g.title, colors.text, ui::default_font(true),
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-  ui::draw_text(dc, L"轻量 SSH / SFTP 客户端",
-                RECT{ui::scale(104), ui::scale(46), client.right - ui::scale(20), ui::scale(68)},
-                colors.text_dim, ui::small_font(),
+  ui::draw_text(dc, L"轻量 SSH / SFTP 客户端", g.subtitle, colors.text_dim, ui::small_font(),
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-  ui::draw_text(dc, L"安装到 " + install_dir(),
-                RECT{ui::scale(104), ui::scale(66), client.right - ui::scale(20), ui::scale(88)},
-                colors.text_dim, ui::small_font(),
-                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+  ui::draw_text(dc, state.uninstall ? L"从下列目录卸载" : L"安装到", g.path_label,
+                colors.text_dim, ui::small_font(), DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
-  RECT bar{ui::scale(22), ui::scale(106), client.right - ui::scale(22), ui::scale(124)};
-  ui::fill_rect(dc, bar, colors.background_alt);
-  RECT filled = bar;
-  filled.right = bar.left + (bar.right - bar.left) * state.percent / 100;
-  if (filled.right > bar.left) ui::fill_rect(dc, filled, colors.accent);
-  ui::frame_rect(dc, bar, colors.border);
+  ui::fill_rect(dc, g.bar, colors.background_alt);
+  RECT filled = g.bar;
+  filled.right = g.bar.left + (g.bar.right - g.bar.left) * state.percent / 100;
+  if (filled.right > g.bar.left) ui::fill_rect(dc, filled, colors.accent);
+  ui::frame_rect(dc, g.bar, colors.border);
 
-  ui::draw_text(dc, state.status,
-                RECT{ui::scale(22), ui::scale(128), client.right - ui::scale(22), ui::scale(150)},
-                colors.text, ui::small_font(),
+  ui::draw_text(dc, state.status, g.status, colors.text, ui::small_font(),
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-  ui::draw_text(dc, L"不写注册表，不修改 PATH，不注册服务。",
-                RECT{ui::scale(22), ui::scale(150), client.right - ui::scale(22), ui::scale(170)},
-                colors.text_dim, ui::small_font(),
-                DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+  ui::draw_text(dc, L"不写注册表，不修改 PATH，不注册服务。", g.footer, colors.text_dim,
+                ui::small_font(), DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 }
 
 LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
@@ -327,6 +390,19 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
     }
     case WM_COMMAND: {
       const int id = LOWORD(wparam);
+      if (id == 4) {  // browse button
+        std::wstring current;
+        if (state->path_edit) {
+          const int length = GetWindowTextLengthW(state->path_edit);
+          current.assign(static_cast<size_t>(length), L'\0');
+          GetWindowTextW(state->path_edit, current.data(), length + 1);
+        }
+        bool picked = ui::pick_folder(window, L"选择安装目录", current);
+        if (picked && !current.empty() && state->path_edit) {
+          SetWindowTextW(state->path_edit, current.c_str());
+        }
+        return 0;
+      }
       if (id == 1) {
         if (state->finished) {
           DestroyWindow(window);
@@ -340,8 +416,19 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
         EnableWindow(state->cancel_button, FALSE);
         if (state->shortcut_check) EnableWindow(state->shortcut_check, FALSE);
         if (state->config_check) EnableWindow(state->config_check, FALSE);
+        if (state->path_edit) EnableWindow(state->path_edit, FALSE);
+        if (state->browse_button) EnableWindow(state->browse_button, FALSE);
         state->worker_context.window = window;
         state->worker_context.uninstall = state->uninstall;
+        state->worker_context.target_dir.clear();
+        if (state->path_edit) {
+          const int length = GetWindowTextLengthW(state->path_edit);
+          std::wstring text(static_cast<size_t>(length), L'\0');
+          GetWindowTextW(state->path_edit, text.data(), length + 1);
+          // Trim trailing separators so "C:\x\" and "C:\x" behave the same.
+          while (!text.empty() && (text.back() == L'\\' || text.back() == L'/')) text.pop_back();
+          if (!text.empty()) state->worker_context.target_dir = text;
+        }
         state->worker_context.desktop_shortcut =
             !state->shortcut_check ||
             SendMessageW(state->shortcut_check, BM_GETCHECK, 0, 0) == BST_CHECKED;
@@ -354,8 +441,11 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
       }
       if (id == 2) {
         if (state->finished && state->worker_context.ok && !state->uninstall) {
-          const std::wstring exe = install_dir() + L"\\" + kExeName;
-          if (!ui::run_program(exe, install_dir())) {
+          const std::wstring dir = state->worker_context.target_dir.empty()
+                                       ? install_dir()
+                                       : state->worker_context.target_dir;
+          const std::wstring exe = dir + L"\\" + kExeName;
+          if (!ui::run_program(exe, dir)) {
             ui::error_box(window, L"无法启动", L"程序已安装，但启动失败。请从开始菜单或桌面快捷方式打开。");
             return 0;
           }
@@ -386,6 +476,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
   bool silent = false;
   bool uninstall = false;
   bool remove_config = false;
+  std::wstring silent_dir;
   {
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
@@ -394,6 +485,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
       if (arg == L"/silent" || arg == L"--silent") silent = true;
       else if (arg == L"/uninstall" || arg == L"--uninstall") uninstall = true;
       else if (arg == L"/purge" || arg == L"--purge") remove_config = true;
+      else if (arg.rfind(L"/dir=", 0) == 0) silent_dir = arg.substr(5);
+      else if (arg.rfind(L"--dir=", 0) == 0) silent_dir = arg.substr(6);
     }
     LocalFree(argv);
   }
@@ -404,6 +497,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     context.uninstall = uninstall;
     context.remove_config = remove_config;
     context.desktop_shortcut = true;
+    context.target_dir = silent_dir;
     worker(&context);
         return context.ok ? 0 : 1;
   }
@@ -421,8 +515,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
 
   InstallerState state;
   state.uninstall = uninstall;
-  const int width = ui::scale(560);
-  const int height = ui::scale(280);
+  const int width = ui::scale(600);
+  const int height = ui::scale(320);
   RECT work{};
   SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
   const int x = work.left + ((work.right - work.left) - width) / 2;
@@ -437,6 +531,20 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
   SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&state));
 
   HFONT font = ui::default_font(false);
+
+  // Editable install directory. Defaults to %LOCALAPPDATA%\Programs\fsc but the
+  // user may point it anywhere (the data folder follows the exe).
+  const std::wstring default_dir = install_dir();
+  state.path_edit = CreateWindowExW(
+      WS_EX_CLIENTEDGE, L"EDIT", default_dir.c_str(),
+      WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL, 0, 0, 10, 10, window,
+      reinterpret_cast<HMENU>(10), instance, nullptr);
+  SendMessageW(state.path_edit, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+  state.browse_button = CreateWindowExW(0, L"BUTTON", L"浏览…",
+                                        WS_CHILD | WS_VISIBLE | WS_TABSTOP, 0, 0, 10, 10,
+                                        window, reinterpret_cast<HMENU>(4), instance, nullptr);
+  SendMessageW(state.browse_button, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+
   HWND check = CreateWindowExW(0, L"BUTTON", L"创建桌面快捷方式",
                                WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX, ui::scale(22),
                                ui::scale(182), ui::scale(240), ui::scale(24), window, nullptr,

@@ -33,3 +33,4 @@
 | issue-ci-msys2-prefix.md | CI 报 windres not recognized：MSYS2 前缀写死、arm64 缺 binutils |
 | issue-ci-arm64-portability.md | arm64 上 clang 报 getenv/Rip 不存在：缺头文件与寄存器字段名 |
 | issue-ci-bcrypt-link.md | 测试链接失败：漏链 bcrypt（OpenSSL 3 的 BCryptGenRandom） |
+| issue-ci-release-line-continuation.md | release 报 Permission denied：续行符漏写，参数变成命令 |
