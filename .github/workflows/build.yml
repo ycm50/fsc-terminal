@@ -174,7 +174,7 @@ jobs:
           mkdir -p dist
           cp build/fsc-setup.exe "dist/fsc-setup-${{ matrix.suffix }}.exe"
           cd dist
-          sha256sum "fsc-setup-${{ matrix.suffix }}.exe" > SHA256SUMS
+          sha256sum "fsc-setup-${{ matrix.suffix }}.exe" > "SHA256SUMS-${{ matrix.suffix }}"
           ls -l
           cd ..
 
@@ -205,10 +205,23 @@ jobs:
           path: dist
           merge-multiple: true
 
-      - name: Package
+
+      - name: Collect release files
         run: |
           set -euo pipefail
-          ls -l dist
+          # download-artifact merges every matrix cell into dist/, so the checksum
+          # files keep their suffix and the installers are gathered explicitly.
+          mkdir -p release
+          shopt -s nullglob
+          for f in dist/fsc-setup-*.exe dist/SHA256SUMS-*; do
+            [ -e "$f" ] || continue
+            cp "$f" release/
+          done
+          ls -l release
+          if [ -z "$(ls -A release)" ]; then
+            echo "::error::no release assets were produced"
+            exit 1
+          fi
 
       - name: Publish release (create if missing, replace if present)
         env:
@@ -229,9 +242,17 @@ jobs:
             echo "release $TAG does not exist yet -> creating it"
           fi
           # --target 让 tag 落在本次 commit 上；release 与 tag 由这一次调用同时建立。
+          #
+          # 参数收集到数组再传：多行续行（行尾反斜杠）是隐形依赖，
+          # 少写一个就会把下一个参数当成独立命令执行（exit 126）。
+          shopt -s nullglob
+          assets=(release/*.exe release/SHA256SUMS-*)
+          if [ ${#assets[@]} -eq 0 ]; then
+            echo "::error::no release assets found"
+            exit 1
+          fi
           gh release create "$TAG" \
             --title "FSC 终端 $TAG" \
             --target "$GITHUB_SHA" \
             --generate-notes \
-            dist/fsc-setup-windows-*.exe
-            dist/SHA256SUMS
+            "${assets[@]}"
