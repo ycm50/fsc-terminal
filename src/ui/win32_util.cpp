@@ -1,3 +1,4 @@
+#include <algorithm>
 #include "ui/win32_util.h"
 
 #include <shellapi.h>

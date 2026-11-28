@@ -1,3 +1,4 @@
+#include <vector>
 #include "crypto/des.h"
 
 namespace fsc::crypto {

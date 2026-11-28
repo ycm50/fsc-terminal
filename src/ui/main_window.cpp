@@ -1,3 +1,6 @@
+#include <string>
+#include <memory>
+#include <cstdlib>
 #include "ui/main_window.h"
 
 #include <algorithm>

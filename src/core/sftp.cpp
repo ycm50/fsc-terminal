@@ -1,3 +1,6 @@
+#include <mutex>
+#include <vector>
+#include <memory>
 #include "core/sftp.h"
 
 #include <cstdio>

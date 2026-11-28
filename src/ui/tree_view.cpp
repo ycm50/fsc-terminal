@@ -1,3 +1,5 @@
+#include <string>
+#include <vector>
 #include "ui/tree_view.h"
 
 #include <algorithm>

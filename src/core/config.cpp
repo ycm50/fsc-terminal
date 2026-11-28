@@ -1,3 +1,4 @@
+#include <vector>
 #include "core/config.h"
 
 #include <algorithm>

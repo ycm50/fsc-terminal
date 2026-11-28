@@ -1,3 +1,5 @@
+#include <thread>
+#include <vector>
 #include "ui/file_panel.h"
 
 #include <algorithm>

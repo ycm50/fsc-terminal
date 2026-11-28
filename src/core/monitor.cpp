@@ -1,3 +1,4 @@
+#include <vector>
 #include "core/monitor.h"
 
 #include <cstdio>

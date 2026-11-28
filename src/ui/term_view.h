@@ -53,8 +53,6 @@ class TermView {
 
   Session* session_ = nullptr;
   HWND hwnd_ = nullptr;
-  HWND parent_ = nullptr;
-  int id_ = 0;
   ui::BackBuffer buffer_;
   HFONT font_ = nullptr;
   HFONT font_bold_ = nullptr;
@@ -62,7 +60,6 @@ class TermView {
   int cell_height_ = 16;
 
   int scroll_offset_ = 0;  // lines scrolled up from bottom
-  bool selecting_ = false;
   int sel_start_row_ = -1;
   int sel_start_col_ = 0;
   int sel_end_row_ = 0;
@@ -71,10 +68,8 @@ class TermView {
 
   std::wstring find_needle_;
   int find_row_ = 0;
-  int find_col_ = 0;
   bool blink_on_ = true;
   bool repaint_scheduled_ = false;
-  UINT_PTR blink_timer_ = 0;
 };
 
 }  // namespace fsc

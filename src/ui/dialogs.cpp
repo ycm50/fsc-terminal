@@ -1,3 +1,9 @@
+#include <cstdio>
+#include <string>
+#include <map>
+#include <functional>
+#include <vector>
+#include <cstdlib>
 #include "ui/dialogs.h"
 
 #include <algorithm>

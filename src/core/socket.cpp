@@ -1,3 +1,5 @@
+#include <cstdio>
+#include <string>
 #include "core/socket.h"
 
 #include <cstdlib>

@@ -1,3 +1,4 @@
+#include <unordered_map>
 #include "i18n/i18n.h"
 
 #include <memory>

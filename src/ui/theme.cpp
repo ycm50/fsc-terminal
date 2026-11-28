@@ -1,3 +1,4 @@
+#include <algorithm>
 #include "ui/theme.h"
 
 #include <cstdlib>

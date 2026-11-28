@@ -47,7 +47,6 @@ class MonitorView {
   HostSample sample_;
   bool has_sample_ = false;
   std::string error_;
-  int active_tab_ = 0;  // 0 内存 1 CPU 2 命令
   // Compact history for the graphs: 60 points x 2 series x 3 metrics, floats.
   static constexpr int kPoints = 60;
   float mem_series_[kPoints] = {};
@@ -63,8 +62,6 @@ class MonitorView {
   int scroll_ = 0;           // current scroll offset in pixels
   bool close_hot_ = false;
   void scroll_by(int delta_pixels);
-  RECT tabs_rect_ = {0, 0, 0, 0};
-  int tab_width_ = 0;
   bool sync_hot_ = false;
   ULONGLONG last_request_ = 0;
 };

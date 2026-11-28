@@ -1,3 +1,4 @@
+#include <string>
 #include "core/json.h"
 
 #include <cmath>

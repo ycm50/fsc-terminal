@@ -195,7 +195,6 @@ class Screen {
 
   bool bracketed_paste_ = false;
   bool application_cursor_ = false;
-  bool cursor_keys_mode_ = false;
   bool insert_mode_ = false;
   bool newline_mode_ = false;
   bool origin_mode_ = false;

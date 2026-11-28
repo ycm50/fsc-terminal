@@ -1,3 +1,8 @@
+#include <string>
+#include <mutex>
+#include <thread>
+#include <vector>
+#include <memory>
 #include "core/ssh.h"
 
 #include <chrono>

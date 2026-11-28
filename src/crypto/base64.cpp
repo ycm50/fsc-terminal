@@ -1,3 +1,4 @@
+#include <vector>
 #include "crypto/base64.h"
 
 namespace fsc::crypto {

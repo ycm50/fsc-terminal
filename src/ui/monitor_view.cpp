@@ -1,3 +1,5 @@
+#include <string>
+#include <vector>
 #include "ui/monitor_view.h"
 
 #include <algorithm>

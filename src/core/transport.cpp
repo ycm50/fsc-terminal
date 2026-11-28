@@ -1,3 +1,5 @@
+#include <mutex>
+#include <memory>
 #include "core/transport.h"
 
 #include <atomic>

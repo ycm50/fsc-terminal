@@ -1,3 +1,4 @@
+#include <vector>
 #include "terminal/vt.h"
 
 #include <algorithm>

@@ -1,3 +1,9 @@
+#include <algorithm>
+#include <string>
+#include <mutex>
+#include <thread>
+#include <memory>
+#include <cstdlib>
 #include "ui/app.h"
 
 #include <chrono>

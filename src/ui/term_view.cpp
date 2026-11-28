@@ -63,7 +63,7 @@ const char* key_sequence(int key, bool application_cursor) {
 void TermView::register_class() { ui::register_class(kClassName, proc); }
 
 TermView::TermView(Session* session, HWND parent, int id)
-    : session_(session), parent_(parent), id_(id) {
+    : session_(session) {
   register_class();
   hwnd_ = CreateWindowExW(0, kClassName, L"",
                           WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_VSCROLL, 0, 0, 200, 200,
