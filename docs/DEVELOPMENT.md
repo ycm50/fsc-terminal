@@ -124,7 +124,7 @@ Windows 只从 exe 资源节读图标，不会读同目录的 .ico，所以这�
 写/改 workflow 前先挂全局库：
 
 ```powershell
-A:\pyrag\link-kb.ps1 --sqlite github-workflow-guide.sqlite
+A:\pyrag\link-kb.ps1 --sqlite workflow-dev.sqlite
 ```
 
 里面收录了 plan/build/release 三段式、runner 标签表、缓存 key 设计、
