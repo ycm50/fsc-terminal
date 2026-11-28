@@ -39,6 +39,14 @@ set(FSC_ARCHES x86_64 aarch64)
 **release 只放安装包**，不放裸 `fsc.exe`。安装包里已经嵌了主程序，
 同时发裸二进制只会让人跑一个未安装的副本（数据目录、快捷方式都不对）。
 
+## release 用的 shell 写法
+
+- 多行命令不要靠续行符（行尾 `\` 看不见，少写一个就把下一行参数当命令执行，exit 126）
+- 参数超过三个就收进数组：`assets=(...); gh release create "$TAG" "${assets[@]}"`
+- 每个 `run` 块开头 `set -euo pipefail`
+- glob 展开前 `shopt -s nullglob`，展开后校验非空
+- 矩阵产物文件名必须带维度后缀，否则 `merge-multiple: true` 会互相覆盖
+
 ## 禁止
 
 ## runner 标签

@@ -56,6 +56,14 @@ if [ -z "$(ls -A release)" ]; then echo '::error::no assets'; exit 1; fi
 两个架构都写 `> SHA256SUMS`，`download-artifact` 用 `merge-multiple: true` 摊平后
 会互相覆盖，最后只剩一个。改成带架构后缀：`SHA256SUMS-<suffix>`。
 
+## 速查
+
+| 症状 | 原因 |
+| --- | --- |
+| `line N: xxx: Permission denied`（126） | 多行命令漏续行符 |
+| 产物只剩一个校验和 | `merge-multiple` 摊平同名文件 |
+| 报错但产物已生成 | 错误在主命令之后的孤立语句 |
+
 ## 教训
 
 **多行 shell 命令的行尾反斜杠是隐形依赖。** 参数超过三个就改用数组。
