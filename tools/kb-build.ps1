@@ -19,19 +19,31 @@ $kbRoot = Join-Path $repo '.kb'
 
 # --- 找引擎 ---------------------------------------------------------------
 if (-not $Engine) {
-  $candidates = @()
-  $candidates += Get-ChildItem "$env:USERPROFILE\.dsh\profiles" -Recurse -Filter 'kb_engine.py' -ErrorAction SilentlyContinue
-  $candidates += Get-ChildItem "$env:LOCALAPPDATA\dsh\profiles" -Recurse -Filter 'kb_engine.py' -ErrorAction SilentlyContinue
-  $Engine = ($candidates | Select-Object -First 1).FullName
+  # Look for the kb-rag engine: explicit env var first, then the usual install
+  # locations of the harness that ships it.
+  if ($env:KB_ENGINE) { $Engine = $env:KB_ENGINE }
+  else {
+    $roots = @()
+    if ($env:KB_ENGINE_HOME) { $roots += $env:KB_ENGINE_HOME }
+    $roots += (Join-Path $env:LOCALAPPDATA "dsh\profiles")
+    $roots += (Join-Path $env:APPDATA "dsh\profiles")
+    foreach ($root in $roots) {
+      if (-not $root -or -not (Test-Path $root)) { continue }
+      $found = Get-ChildItem $root -Recurse -Filter 'kb_engine.py' -ErrorAction SilentlyContinue |
+               Select-Object -First 1
+      if ($found) { $Engine = $found.FullName; break }
+    }
+  }
 }
 if (-not $Engine -or -not (Test-Path $Engine)) {
-  throw 'kb_engine.py not found; pass -Engine <path>'
+  throw 'kb_engine.py not found; pass -Engine <path> or set KB_ENGINE'
 }
 Write-Host "engine: $Engine"
 
 # --- 找 python ------------------------------------------------------------
 $python = ''
-foreach ($p in @('A:\pykb\python.exe', 'python', 'py')) {
+foreach ($p in @($env:KB_PYTHON, 'python', 'py')) {
+  if (-not $p) { continue }
   if ($p -like '*\*') { if (Test-Path $p) { $python = $p; break } }
   else { $cmd = Get-Command $p -ErrorAction SilentlyContinue; if ($cmd) { $python = $cmd.Source; break } }
 }

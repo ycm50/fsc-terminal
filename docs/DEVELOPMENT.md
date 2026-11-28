@@ -119,18 +119,6 @@ Windows 只从 exe 资源节读图标，不会读同目录的 .ico，所以这�
 
 **workflow 里不放测试/验证步骤。**
 
-### 详细规范查全局知识库
-
-写/改 workflow 前先挂全局库：
-
-```powershell
-A:\pyrag\link-kb.ps1 --sqlite workflow-dev.sqlite
-```
-
-里面收录了 plan/build/release 三段式、runner 标签表、缓存 key 设计、
-以及真实踩过的坑（`.gitignore` 的 `build-*/` 吃掉源码目录、arm64 跑在 x64 runner 上等）。
-注意：挂载会替换本仓库 `.kb/kb.sqlite` 的链接目标，开发知识库和 workflow 库同一时刻只能挂一个。
-
 ## 调试
 
 - 日志：`<exe 目录>\data\fsc.log`（源码树里是 `build-static\data\fsc.log`），逐行 flush，超标自动轮转

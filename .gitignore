@@ -12,8 +12,7 @@
 *.ilk
 
 # local scratch. ALL probe scripts, screenshots and throwaway tests go here —
-# never into the project root and never outside the workspace (~/.dsh is DSH's own
-# runtime directory and must stay clean).
+# never into the project root and never outside the workspace.
 tmpscripts/
 .vs/
 .vscode/
