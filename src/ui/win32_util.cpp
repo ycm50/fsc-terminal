@@ -96,6 +96,15 @@ bool register_class(const wchar_t* name, WNDPROC proc, HBRUSH background, HCURSO
   wc.hCursor = cursor ? cursor : LoadCursorW(nullptr, IDC_ARROW);
   wc.hbrBackground = background;
   wc.lpszClassName = name;
+  // Windows takes a window's default icon from its class; without these two the
+  // title bar, taskbar and Alt+Tab fall back to the generic application icon
+  // even though the EXE carries a proper ICON resource.
+  wc.hIcon = static_cast<HICON>(LoadImageW(wc.hInstance, MAKEINTRESOURCEW(1), IMAGE_ICON,
+                                           GetSystemMetrics(SM_CXICON),
+                                           GetSystemMetrics(SM_CYICON), LR_DEFAULTCOLOR));
+  wc.hIconSm = static_cast<HICON>(LoadImageW(wc.hInstance, MAKEINTRESOURCEW(1), IMAGE_ICON,
+                                             GetSystemMetrics(SM_CXSMICON),
+                                             GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR));
   return RegisterClassExW(&wc) != 0;
 }
 
