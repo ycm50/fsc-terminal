@@ -91,11 +91,16 @@ if(WIN32)
     set(FSC_RC ${CMAKE_BINARY_DIR}/fsc.res)
     add_custom_command(
       OUTPUT ${FSC_RC}
-      COMMAND ${CMAKE_RC_COMPILER} -I ${CMAKE_SOURCE_DIR}/assets -o ${FSC_RC}
+      COMMAND ${CMAKE_RC_COMPILER} -I ${CMAKE_SOURCE_DIR}/assets -O coff -o ${FSC_RC}
               ${CMAKE_SOURCE_DIR}/assets/fsc.rc
       DEPENDS ${CMAKE_SOURCE_DIR}/assets/fsc.rc ${CMAKE_SOURCE_DIR}/assets/fsc.ico
       COMMENT "Embedding icon resource"
       VERBATIM)
+    # A precompiled .res is only linked when it is declared an external object;
+    # otherwise CMake treats it as a build dependency and drops it from the link
+    # line, which silently produces an EXE with an empty (0x320 byte) .rsrc
+    # section and no icon.
+    set_source_files_properties(${FSC_RC} PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
   endif()
 endif()
 
