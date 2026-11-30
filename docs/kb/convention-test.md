@@ -32,3 +32,4 @@ cd build-static; ctest -R 'test_monitor|test_config' --output-on-failure
 | test_ssh | 真实 SSH/SFTP 冒烟（无环境变量时 skip 77） |
 | test_ssh_command | ssh 命令行解析 |
 | test_stress | 终端模型压力：20 万行输出、内存有界 |
+| test_path | 文件面板手输路径：引号、分隔符归一化、`~` 展开 |

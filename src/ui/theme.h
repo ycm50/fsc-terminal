@@ -17,6 +17,8 @@ struct Palette {
   COLORREF accent;
   COLORREF accent_dim;
   COLORREF selection;
+  // Legible text on top of the selection fill.
+  COLORREF selection_text;
   COLORREF cursor;
   COLORREF danger;
   COLORREF success;

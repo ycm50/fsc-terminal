@@ -8,6 +8,7 @@
 
 #include <chrono>
 #include <cstdio>
+#include <condition_variable>
 
 #include "core/log.h"
 #include "core/monitor.h"
@@ -27,17 +28,35 @@ Session::Session(const Server& server, const std::string& server_id)
 
 Session::~Session() {
   stop();
-  if (connect_thread_.joinable() && connect_thread_.get_id() != std::this_thread::get_id()) {
-    connect_thread_.join();
+  if (connect_thread_.joinable()) {
+    if (connect_thread_.get_id() == std::this_thread::get_id()) {
+      connect_thread_.detach();
+    } else {
+      connect_thread_.join();
+    }
   }
 }
 
 void Session::connect_async(ReadyFn ready) {
+  {
+    std::lock_guard<std::mutex> lock(connect_done_mutex_);
+    connect_done_ = false;
+  }
   log_msg("session[%s] connect start %s:%d auth=%s proxy=%s parent=%s", id_.c_str(),
           server_.host.c_str(), server_.port, Server::auth_name(server_.auth),
           server_.proxy_id.empty() ? "-" : server_.proxy_id.c_str(),
           server_.parent_id.empty() ? "-" : server_.parent_id.c_str());
   connect_thread_ = std::thread([this, ready = std::move(ready)]() {
+    struct Completion {
+      Session* self;
+      ~Completion() {
+        {
+          std::lock_guard<std::mutex> lock(self->connect_done_mutex_);
+          self->connect_done_ = true;
+        }
+        self->connect_done_cv_.notify_all();
+      }
+    } completion{this};
     std::string error;
     ConnectSpec spec = ConnectSpec::from_server(server_);
     const Proxy* declared = server_.has_inline_proxy ? &server_.inline_proxy : nullptr;
@@ -64,12 +83,18 @@ void Session::connect_async(ReadyFn ready) {
       log_msg("session[%s] jump chain: %zu hop(s)", id_.c_str(), spec.jumps.size());
     }
 
-    auto shell = SshSession::open(spec, App::instance().make_host_key_verifier(nullptr), &error);
+    auto shell = SshSession::open(spec, App::instance().make_host_key_verifier(nullptr), &error,
+                                  connect_cancelled_, connect_socket_);
     if (!shell) {
       log_msg("session[%s] connect failed: %s", id_.c_str(), error.c_str());
       error_ = error;
-      phase_ = Phase::Failed;
-      if (ready) ready(this, false, error);
+      phase_ = connect_cancelled_->load() ? Phase::Closed : Phase::Failed;
+      if (!connect_cancelled_->load() && ready) ready(this, false, error);
+      return;
+    }
+    if (connect_cancelled_->load()) {
+      shell->close();
+      phase_ = Phase::Closed;
       return;
     }
     shell_ = shell;
@@ -85,6 +110,15 @@ void Session::connect_async(ReadyFn ready) {
     log_msg("session[%s] connected (%s)", id_.c_str(), shell->server_banner().c_str());
     if (ready) ready(this, true, std::string());
   });
+}
+
+void Session::wait_for_connect() {
+  std::unique_lock<std::mutex> lock(connect_done_mutex_);
+  connect_done_cv_.wait(lock, [this] { return connect_done_; });
+  lock.unlock();
+  if (connect_thread_.joinable() && connect_thread_.get_id() != std::this_thread::get_id()) {
+    connect_thread_.join();
+  }
 }
 
 bool Session::start(std::string* error) {
@@ -129,16 +163,35 @@ void Session::on_state(Session* self, const std::string& state, const std::strin
   if (state == "error") {
     self->error_ = detail;
     self->phase_ = Phase::Failed;
+    self->connected_ = false;
   } else if (state == "closed") {
     self->phase_ = Phase::Closed;
   }
   self->connected_ = state != "closed" && state != "error";
-  std::lock_guard<std::mutex> lock(self->state_mutex_);
-  self->state_text_ = ui::wide(detail.empty() ? state : detail);
+  {
+    std::lock_guard<std::mutex> lock(self->state_mutex_);
+    self->state_text_ = ui::wide(detail.empty() ? state : detail);
+  }
+  // Runtime disconnects happen after the initial connect notification. Post a
+  // frame notice so it can mark the session offline and expose manual Reconnect.
+  if ((state == "error" || state == "closed") && !self->connect_cancelled_->load()) {
+    HWND target = App::instance().ui_window();
+    if (target) {
+      const std::string message = detail.empty() ? state : detail;
+      auto* notice = new SessionNotice{self->instance_id_, message, false};
+      PostMessageW(target, WM_APP_SESSION, 0, reinterpret_cast<LPARAM>(notice));
+    }
+  }
 }
 
 void Session::stop() {
   connected_ = false;
+  connect_cancelled_->store(true);
+  const SOCKET connecting = connect_socket_->exchange(INVALID_SOCKET);
+  if (connecting != INVALID_SOCKET) {
+    shutdown(connecting, SD_BOTH);
+    closesocket(connecting);  // wake select/recv immediately; owner close is idempotent
+  }
   if (phase_ == Phase::Pending) phase_ = Phase::Closed;
   release_sftp();
   if (shell_) {
@@ -385,8 +438,14 @@ bool App::startup(std::string* error) {
 }
 
 void App::shutdown() {
-  for (auto& session : sessions_) session->stop();
-  sessions_.clear();
+  std::vector<std::shared_ptr<Session>> pending;
+  pending.swap(sessions_);
+  for (auto& session : pending) {
+    std::thread([session = std::move(session)]() mutable {
+      session->stop();
+      session->wait_for_connect();
+    }).detach();
+  }
   config_.save();
 }
 
@@ -438,18 +497,16 @@ std::shared_ptr<Session> App::start_session(const std::string& server_id, bool f
 void App::close_session(Session* session) {
   if (session) log_msg("app: close_session %s", session->instance_id().c_str());
   for (auto it = sessions_.begin(); it != sessions_.end(); ++it) {
-    if (it->get() == session) {
-      (*it)->stop();
-      if ((*it)->phase() == Session::Phase::Pending) {
-        // The connect thread is still running; keep the object alive until the
-        // worker signals, otherwise it would write into freed memory.
-        std::shared_ptr<Session> keep = *it;
-        sessions_.erase(it);
-        return;
-      }
-      sessions_.erase(it);
-      return;
-    }
+    if (it->get() != session) continue;
+    std::shared_ptr<Session> keep = std::move(*it);
+    sessions_.erase(it);
+    // Never stop or join network workers on the UI thread. The worker owns the
+    // final release, after cancellation has made the socket/SSH path unwind.
+    std::thread([keep = std::move(keep)]() mutable {
+      keep->stop();
+      keep->wait_for_connect();
+    }).detach();
+    return;
   }
 }
 

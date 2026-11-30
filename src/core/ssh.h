@@ -89,12 +89,14 @@ class SshSession {
   // Blocking connect + authentication. Returns nullptr on failure. When
   // spec.jumps is not empty the hops are opened first and the final connection
   // is tunnelled through them.
-  static std::shared_ptr<SshSession> open(const ConnectSpec& spec, HostKeyVerifier verifier,
-                                          std::string* error);
+  static std::shared_ptr<SshSession> open(
+      const ConnectSpec& spec, HostKeyVerifier verifier, std::string* error,
+      const std::shared_ptr<std::atomic<bool>>& cancelled = {},
+      const std::shared_ptr<std::atomic<SOCKET>>& active_socket = {});
   // Opens through an existing transport instead of a fresh socket.
-  static std::shared_ptr<SshSession> open_over(std::shared_ptr<Transport> transport,
-                                               const ConnectSpec& spec, HostKeyVerifier verifier,
-                                               std::string* error);
+  static std::shared_ptr<SshSession> open_over(
+      std::shared_ptr<Transport> transport, const ConnectSpec& spec, HostKeyVerifier verifier,
+      std::string* error, const std::shared_ptr<std::atomic<bool>>& cancelled = {});
 
   // Interactive shell. Starts the driver thread.
   bool start_shell(int columns, int rows, OutputSink output, StateSink state, std::string* error);

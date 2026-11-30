@@ -34,6 +34,9 @@ class Transport {
   // True when data (or EOF) is available within \`timeout_ms\`.
   virtual bool wait_readable(int timeout_ms) = 0;
   virtual void close() = 0;
+  // True only when the underlying peer has sent TCP EOF/RST.
+  virtual bool peer_closed() const { return false; }
+  virtual bool set_nonblocking(bool enabled) { (void)enabled; return true; }
   // Waits until the pipe accepts more bytes (channels are always writable).
   virtual bool wait_writable(int timeout_ms) { return true; }
   // Opaque handle handed to libssh2 (SOCKET or a synthetic id).
@@ -49,6 +52,8 @@ class SocketTransport : public Transport {
   int write(const char* buffer, int length) override;
   bool wait_readable(int timeout_ms) override;
   void close() override;
+  bool peer_closed() const override;
+  bool set_nonblocking(bool enabled) override { return socket_.set_nonblocking(enabled); }
   intptr_t handle() const override { return static_cast<intptr_t>(socket_.handle()); }
   bool is_socket() const override { return true; }
 

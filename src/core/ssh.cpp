@@ -137,8 +137,17 @@ SshSession::SshSession() = default;
 
 SshSession::~SshSession() { close(); }
 
-std::shared_ptr<SshSession> SshSession::open(const ConnectSpec& spec, HostKeyVerifier verifier,
-                                             std::string* error) {
+std::shared_ptr<SshSession> SshSession::open(
+    const ConnectSpec& spec, HostKeyVerifier verifier, std::string* error,
+    const std::shared_ptr<std::atomic<bool>>& cancelled,
+    const std::shared_ptr<std::atomic<SOCKET>>& active_socket) {
+  struct ActiveSocketReset {
+    std::shared_ptr<std::atomic<SOCKET>> handle;
+    ~ActiveSocketReset() {
+      if (handle) handle->store(INVALID_SOCKET);
+    }
+  } active_socket_reset{active_socket};
+
   std::string detail;
   if (!Socket::startup(&detail)) {
     if (error) *error = detail;
@@ -166,14 +175,14 @@ std::shared_ptr<SshSession> SshSession::open(const ConnectSpec& spec, HostKeyVer
         return nullptr;
       }
       auto transport = std::make_shared<ChannelTransport>(previous, channel);
-      auto hop = open_over(transport, hop_spec, verifier, &detail);
+      auto hop = open_over(transport, hop_spec, verifier, &detail, cancelled);
       if (!hop) {
         if (error) *error = "第 " + std::to_string(i + 1) + " 级跳板机连接失败：" + detail;
         return nullptr;
       }
       previous = hop;
     } else {
-      previous = open(hop_spec, verifier, &detail);
+      previous = open(hop_spec, verifier, &detail, cancelled, active_socket);
       if (!previous) {
         if (error) *error = "跳板机连接失败：" + detail;
         return nullptr;
@@ -196,22 +205,23 @@ std::shared_ptr<SshSession> SshSession::open(const ConnectSpec& spec, HostKeyVer
     Socket socket;
     if (!socket.connect_to(spec.host, spec.port, kConnectTimeoutMs, spec.proxy_type,
                            spec.proxy_host, spec.proxy_port, spec.proxy_user, spec.proxy_password,
-                           spec.proxy_remote_dns, &detail)) {
+                           spec.proxy_remote_dns, &detail, cancelled, active_socket)) {
       if (error) *error = detail;
       return nullptr;
     }
     transport = std::make_shared<SocketTransport>(std::move(socket));
   }
 
-  auto session = open_over(transport, spec, verifier, error);
+  auto session = open_over(transport, spec, verifier, error, cancelled);
+  if (active_socket) active_socket->store(INVALID_SOCKET);
   if (session) session->jump_sessions_ = chain;
   chain.clear();
   return session;
 }
 
-std::shared_ptr<SshSession> SshSession::open_over(std::shared_ptr<Transport> transport,
-                                                  const ConnectSpec& spec,
-                                                  HostKeyVerifier verifier, std::string* error) {
+std::shared_ptr<SshSession> SshSession::open_over(
+    std::shared_ptr<Transport> transport, const ConnectSpec& spec, HostKeyVerifier verifier,
+    std::string* error, const std::shared_ptr<std::atomic<bool>>& cancelled) {
   std::string detail;
   auto session = std::shared_ptr<SshSession>(new SshSession());
   session->spec_ = spec;
@@ -233,8 +243,18 @@ std::shared_ptr<SshSession> SshSession::open_over(std::shared_ptr<Transport> tra
   libssh2_session_set_blocking(session->session_, 1);
   libssh2_session_set_timeout(session->session_, kConnectTimeoutMs);
 
+  if (cancelled && cancelled->load()) {
+    if (error) *error = "连接已取消";
+    return nullptr;
+  }
   if (libssh2_session_handshake(session->session_, session->transport_->handle()) != 0) {
-    if (error) *error = "SSH 握手失败：" + last_error_text(session->session_);
+    if (error) *error = (cancelled && cancelled->load())
+                            ? "连接已取消"
+                            : "SSH 握手失败：" + last_error_text(session->session_);
+    return nullptr;
+  }
+  if (cancelled && cancelled->load()) {
+    if (error) *error = "连接已取消";
     return nullptr;
   }
 
@@ -402,7 +422,12 @@ bool SshSession::start_shell(int columns, int rows, OutputSink output, StateSink
     channel_ = nullptr;
     return false;
   }
-  // Switch to non blocking mode for the driver loop.
+  // The libssh2 packet driver expects nonblocking reads. A blocking TCP recv
+  // here hides an EOF until SO_RCVTIMEO (15 s) expires when a peer reboots.
+  if (!transport_->set_nonblocking(true)) {
+    if (error) *error = "无法将 SSH socket 设为非阻塞模式";
+    return false;
+  }
   libssh2_session_set_blocking(session_, 0);
 
   output_ = std::move(output);
@@ -446,6 +471,9 @@ void SshSession::resize(int columns, int rows) {
 void SshSession::close() {
   stopping_ = true;
   queue_cv_.notify_all();
+  // A direct TCP socket can be closed from the owner thread to wake select
+  // immediately. Channel transports must stay under libssh2's driver thread.
+  if (transport_ && transport_->is_socket()) transport_->close();
   if (driver_.joinable() && driver_.get_id() != std::this_thread::get_id()) {
     driver_.join();
   }
@@ -463,11 +491,7 @@ void SshSession::close() {
   }
   shell_open_ = false;
   connected_ = false;
-  socket_.close();
-  if (transport_) {
-    transport_->close();
-    transport_.reset();
-  }
+  if (transport_) transport_.reset();
   // Jump sessions are owned by this one; drop them last so their channels go
   // away before the parent sockets close.
   jump_sessions_.clear();
@@ -525,6 +549,10 @@ bool SshSession::flush_queue() {
 }
 
 bool SshSession::pump_output(std::string* error) {
+  if (transport_ && transport_->peer_closed()) {
+    if (error) *error = "SSH 连接已关闭（远端断开）";
+    return false;
+  }
   char buffer[8192];
   bool produced = false;
   for (;;) {
@@ -557,16 +585,19 @@ bool SshSession::pump_output(std::string* error) {
 
 void SshSession::driver_loop() {
   int idle_ticks = 0;
+  bool terminal_state_reported = false;
   while (!stopping_) {
     std::string error;
     const bool alive = flush_queue() && pump_output(&error);
 
     if (!alive) {
       if (state_) state_("error", error.empty() ? "connection lost" : error);
+      terminal_state_reported = true;
       break;
     }
     if (libssh2_channel_eof(channel_) == 1) {
-      if (state_) state_("closed", "remote closed the session");
+      if (state_) state_("error", "SSH 连接已关闭（远端断开）");
+      terminal_state_reported = true;
       break;
     }
     bool pending_work = false;
@@ -580,10 +611,16 @@ void SshSession::driver_loop() {
     if (spec_.keepalive_seconds > 0 && ++idle_ticks > 60) {
       idle_ticks = 0;
       int seconds = 0;
-      libssh2_keepalive_send(session_, &seconds);
+      const int rc = libssh2_keepalive_send(session_, &seconds);
+      if (rc != 0 && rc != LIBSSH2_ERROR_EAGAIN) {
+        const std::string detail = last_error_text(session_);
+        if (state_) state_("error", detail.empty() ? "SSH keepalive failed" : detail);
+        break;
+      }
     }
   }
-  if (state_ && !stopping_) state_("closed", "connection finished");
+  if (state_ && !stopping_ && !terminal_state_reported)
+    state_("closed", "connection finished");
   shell_open_ = false;
 }
 

@@ -52,6 +52,7 @@ class FilePanel {
   // Payload posted from the listing thread to the UI thread.
   struct RemoteListing {
     std::string path;
+    std::string home;
     std::vector<std::string> names;
     std::vector<char> dirs;
     std::vector<uint64_t> sizes;
@@ -72,7 +73,8 @@ class FilePanel {
   static LRESULT CALLBACK proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam);
   LRESULT handle(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam);
   void paint(HDC dc, const RECT& client);
-  // Breadcrumb path bar: one clickable segment per path component.
+  // Breadcrumb path bar: one clickable segment per path component. Clicking an
+  // empty spot of the bar swaps it for an editable address box.
   struct Crumb {
     RECT rect;
     std::string path;
@@ -81,6 +83,18 @@ class FilePanel {
   void build_crumbs(HDC dc);
   void paint_crumbs(HDC dc, const RECT& bar);
   int crumb_at(int x, int y) const;
+  bool path_bar_hit(int x, int y) const;
+
+  void create_path_edit(HWND parent, int id);
+  void layout_path_edit();
+  void sync_path_edit();
+  // Swaps the breadcrumb bar for the address box and back.
+  void begin_edit_path();
+  void end_edit_path(bool commit);
+  void commit_path_edit();
+  void focus_self();
+  static LRESULT CALLBACK edit_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam,
+                                    UINT_PTR id, DWORD_PTR ref);
   int entry_at(int y) const;
   void open_file(const Entry& entry);
   void copy_selection_paths();
@@ -99,10 +113,15 @@ class FilePanel {
   int scroll_ = 0;
   std::string status_;
   int row_height_ = 24;
+  HWND path_edit_ = nullptr;
+  bool editing_path_ = false;
   std::vector<Crumb> crumbs_;
   int hover_crumb_ = -1;
   static constexpr int kPathBarHeight = 26;
+  static constexpr int kPathEditId = 3301;
   std::string session_id_;
+  // Remote home directory, learned from the first listing; used to expand "~".
+  std::string home_;
   std::thread worker_;
   std::atomic<bool> busy_{false};
   std::atomic<uint64_t> request_{0};  // latest requested listing

@@ -16,6 +16,10 @@ class TermView {
  public:
   static void register_class();
   static constexpr const wchar_t* kClassName = L"FscTermView";
+  // Posted to the frame as WM_COMMAND when the context menu asks for a
+  // reconnect; the frame owns the tab and the session lifetime. Sits after the
+  // frame's own menu ids (1001-1015) and before the quick-command block (2000).
+  static constexpr int kCommandReconnect = 1100;
 
   TermView(Session* session, HWND parent, int id);
   ~TermView();
@@ -50,6 +54,8 @@ class TermView {
   void on_char(wchar_t ch);
   void send_bytes(const std::string& data);
   void copy_to_clipboard();
+  void show_context_menu(int x, int y);
+  void clear_selection();
 
   Session* session_ = nullptr;
   HWND hwnd_ = nullptr;

@@ -17,7 +17,10 @@ Transport* from_handle(intptr_t handle) { return reinterpret_cast<Transport*>(ha
 
 int SocketTransport::read(char* buffer, int length) {
   const int got = socket_.recv_some(buffer, length);
-  return got;
+  if (got >= 0) return got;
+  const int error = WSAGetLastError();
+  if (error == WSAEWOULDBLOCK || error == WSAEINPROGRESS) return -2;
+  return -1;
 }
 
 int SocketTransport::write(const char* buffer, int length) {
@@ -33,6 +36,16 @@ bool SocketTransport::wait_readable(int timeout_ms) {
 }
 
 void SocketTransport::close() { socket_.close(); }
+
+bool SocketTransport::peer_closed() const {
+  if (!socket_.valid()) return true;
+  char byte = 0;
+  const int result = recv(socket_.handle(), &byte, 1, MSG_PEEK);
+  if (result == 0) return true;
+  if (result > 0) return false;
+  const int error = WSAGetLastError();
+  return error != WSAEWOULDBLOCK && error != WSAEINPROGRESS;
+}
 
 ChannelTransport::ChannelTransport(std::shared_ptr<class SshSession> session,
                                    struct _LIBSSH2_CHANNEL* channel)
@@ -114,7 +127,7 @@ ssize_t transport_recv_callback(intptr_t socket, void* buffer, size_t length, in
   Transport* transport = from_handle(socket);
   if (!transport) return -1;
   const int got = transport->read(static_cast<char*>(buffer), static_cast<int>(length));
-  if (got == -2) return -1;  // nothing yet: libssh2 treats this as EAGAIN
+  if (got == -2) return LIBSSH2_ERROR_EAGAIN;
   return got;
 }
 

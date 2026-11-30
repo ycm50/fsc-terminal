@@ -6,6 +6,7 @@
 
 #include "core/log.h"
 #include "i18n/i18n.h"
+#include "terminal/paste.h"
 #include "terminal/vt.h"
 #include "ui/app.h"
 #include "ui/theme.h"
@@ -57,6 +58,15 @@ const char* key_sequence(int key, bool application_cursor) {
     default: return nullptr;
   }
 }
+
+// Commands of the terminal's own context menu.
+enum ContextCommand {
+  kCtxCopy = 1,
+  kCtxPaste,
+  kCtxSelectAll,
+  kCtxClear,
+  kCtxReconnect,
+};
 
 }  // namespace
 
@@ -158,67 +168,67 @@ void TermView::paint(HDC dc, const RECT& client) {
   const int first_row = scrollback - scroll_offset_;
   const bool dark = ui::is_dark_theme();
   const bool has_selection = sel_start_row_ >= 0;
+  const int start_row = has_selection ? std::min(sel_start_row_, sel_end_row_) : -1;
+  const int end_row = has_selection ? std::max(sel_start_row_, sel_end_row_) : -1;
+  const int start_col = sel_start_row_ <= sel_end_row_ ? sel_start_col_ : sel_end_col_;
+  const int end_col = sel_start_row_ <= sel_end_row_ ? sel_end_col_ : sel_start_col_;
+
+  auto cell_selected = [&](int text_row, int column) {
+    if (!has_selection) return false;
+    if (text_row < start_row || text_row > end_row) return false;
+    if (text_row == start_row && column < start_col) return false;
+    if (text_row == end_row && column > end_col) return false;
+    return true;
+  };
 
   for (int row = 0; row < rows; ++row) {
     const int text_row = first_row + row;
     if (text_row < 0) continue;
     const Line& line = screen.line_at(text_row);
     const int y = row * cell_height_;
-    int column = 0;
-    while (column < columns && column < static_cast<int>(line.size())) {
-      const Cell& cell = line[static_cast<size_t>(column)];
-      if (cell.wide_tail()) {
-        ++column;
-        continue;
+
+    // Selection is a rectangle on the cell grid, painted before any glyph.
+    // Contiguous selected cells are merged into one fill to avoid seams.
+    int span_begin = -1;
+    for (int column = 0; column <= columns; ++column) {
+      const bool inside = column < columns && cell_selected(text_row, column);
+      if (inside && span_begin < 0) span_begin = column;
+      if (!inside && span_begin >= 0) {
+        RECT span{span_begin * cell_width_, y, column * cell_width_, y + cell_height_};
+        ui::fill_rect(dc, span, colors.selection);
+        span_begin = -1;
       }
+    }
+
+    // Every glyph is placed at its own cell origin. Laying a whole colour run
+    // out with DrawTextW makes the glyph advance accumulate, so splitting the
+    // run at a selection boundary used to move the text sideways; anchoring
+    // each cell to column * cell_width cannot drift.
+    for (int column = 0; column < columns && column < static_cast<int>(line.size()); ++column) {
+      const Cell& cell = line[static_cast<size_t>(column)];
+      if (cell.wide_tail()) continue;  // covered by the wide glyph before it
+
+      const bool selected = cell_selected(text_row, column);
       COLORREF fg = 0;
       COLORREF bg = 0;
       ui::resolve_colors(cell.attr, dark, &fg, &bg);
-      const bool selected = has_selection &&
-          (text_row > sel_start_row_ || (text_row == sel_start_row_ && column >= sel_start_col_)) &&
-          (text_row < sel_end_row_ || (text_row == sel_end_row_ && column <= sel_end_col_));
-      if (selected) {
-        bg = colors.selection;
-        fg = dark ? RGB(255, 255, 255) : RGB(0, 0, 0);
-      }
 
-      int run_end = column + 1;
-      while (run_end < columns && run_end < static_cast<int>(line.size())) {
-        const Cell& next = line[static_cast<size_t>(run_end)];
-        if (next.wide_tail()) {
-          ++run_end;
-          continue;
-        }
-        COLORREF next_fg = 0;
-        COLORREF next_bg = 0;
-        ui::resolve_colors(next.attr, dark, &next_fg, &next_bg);
-        const bool next_selected = has_selection &&
-            (text_row > sel_start_row_ ||
-             (text_row == sel_start_row_ && run_end >= sel_start_col_)) &&
-            (text_row < sel_end_row_ || (text_row == sel_end_row_ && run_end <= sel_end_col_));
-        if (next_fg != fg || next_bg != bg || next_selected != selected) break;
-        ++run_end;
-      }
+      const int cells = cell.wide() ? 2 : 1;
+      if (column + cells > columns) continue;
+      RECT cell_rect{column * cell_width_, y, (column + cells) * cell_width_, y + cell_height_};
 
-      RECT rect{column * cell_width_, y, run_end * cell_width_, y + cell_height_};
-      if (bg != colors.background) ui::fill_rect(dc, rect, bg);
+      // A styled background belongs to the cell; the selection fill wins.
+      if (!selected && bg != colors.background) ui::fill_rect(dc, cell_rect, bg);
+      if (selected) fg = colors.selection_text;
 
-      std::wstring text;
-      for (int i = column; i < run_end; ++i) {
-        const Cell& item = line[static_cast<size_t>(i)];
-        if (item.wide_tail()) {
-          text.push_back(L' ');
-          continue;
-        }
-        text += glyph_from_codepoint(item.codepoint);
-      }
-      ui::draw_text(dc, text, rect, fg, cell.attr.bold() ? font_bold_ : font_,
-                    DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX);
+      const std::wstring glyph = glyph_from_codepoint(cell.codepoint);
+      ui::draw_monospace_run(dc, glyph, column * cell_width_, y, fg,
+                             cell.attr.bold() ? font_bold_ : font_);
       if (cell.attr.underline()) {
-        RECT underline{rect.left, rect.bottom - 2, rect.right, rect.bottom - 1};
+        RECT underline{cell_rect.left, cell_rect.bottom - 2, cell_rect.right,
+                       cell_rect.bottom - 1};
         ui::fill_rect(dc, underline, fg);
       }
-      column = run_end;
     }
   }
 
@@ -231,8 +241,8 @@ void TermView::paint(HDC dc, const RECT& client) {
     ui::fill_rect(dc, caret, colors.cursor);
     const Line& line = screen.line_at(scrollback + row);
     if (column < static_cast<int>(line.size())) {
-      ui::draw_text(dc, glyph_from_codepoint(line[static_cast<size_t>(column)].codepoint), caret,
-                    colors.background, font_, DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX);
+      ui::draw_monospace_run(dc, glyph_from_codepoint(line[static_cast<size_t>(column)].codepoint),
+                             column * cell_width_, row * cell_height_, colors.background, font_);
     }
   }
 }
@@ -261,8 +271,10 @@ void TermView::copy_to_clipboard() { copy_selection(); }
 void TermView::paste() {
   const std::wstring text = ui::get_clipboard_text(hwnd_);
   if (text.empty() || !session_) return;
-  std::string data = ui::utf8(text);
-  if (session_->screen().bracketed_paste()) {
+  const bool bracketed = session_->screen().bracketed_paste();
+  const std::string data = normalize_paste_text(ui::utf8(text), bracketed);
+  if (data.empty()) return;
+  if (bracketed) {
     session_->write(std::string("\x1b[200~") + data + "\x1b[201~");
   } else {
     session_->write(data);
@@ -281,6 +293,17 @@ void TermView::select_all() {
 
 void TermView::clear_screen() {
   if (session_) session_->clear_screen();
+  invalidate();
+}
+
+// Right clicking outside an existing selection starts a fresh one, so stray
+// leftover highlights do not end up on the clipboard.
+void TermView::clear_selection() {
+  if (sel_start_row_ < 0) return;
+  sel_start_row_ = -1;
+  sel_end_row_ = 0;
+  sel_start_col_ = 0;
+  sel_end_col_ = 0;
   invalidate();
 }
 
@@ -314,6 +337,44 @@ void TermView::find_text(const std::wstring& needle, bool forward) {
   find_row_ = forward ? 0 : total - 1;
 }
 
+void TermView::show_context_menu(int x, int y) {
+  // A selection made only of blank cells copies as nothing, so "copy" stays
+  // greyed out; asking the same function keeps menu and clipboard consistent.
+  const bool has_selection = !selection_text().empty();
+  const bool has_clipboard = IsClipboardFormatAvailable(CF_UNICODETEXT) != FALSE;
+
+  HMENU menu = CreatePopupMenu();
+  AppendMenuW(menu, MF_STRING | (has_selection ? 0 : MF_GRAYED), kCtxCopy,
+              (i18n::t("term.copy") + L"\tCtrl+Shift+C").c_str());
+  AppendMenuW(menu, MF_STRING | (has_clipboard ? 0 : MF_GRAYED), kCtxPaste,
+              (i18n::t("term.paste") + L"\tCtrl+Shift+V").c_str());
+  AppendMenuW(menu, MF_STRING, kCtxSelectAll,
+              (i18n::t("term.select_all") + L"\tCtrl+Shift+A").c_str());
+  AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+  AppendMenuW(menu, MF_STRING, kCtxClear,
+              (i18n::t("term.clear") + L"\tCtrl+L").c_str());
+  AppendMenuW(menu, MF_STRING, kCtxReconnect, i18n::t("term.reconnect").c_str());
+
+  POINT point{x, y};
+  ClientToScreen(hwnd_, &point);
+  const int command = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, point.x, point.y, 0,
+                                     hwnd_, nullptr);
+  DestroyMenu(menu);
+
+  switch (command) {
+    case kCtxCopy: copy_selection(); break;
+    case kCtxPaste: paste(); break;
+    case kCtxSelectAll: select_all(); break;
+    case kCtxClear: clear_screen(); break;
+    case kCtxReconnect:
+      // Handled by the frame, which owns the tab and the session lifetime.
+      if (HWND frame = GetParent(hwnd_))
+        PostMessageW(frame, WM_COMMAND, MAKEWPARAM(kCommandReconnect, 0), 0);
+      break;
+    default: break;
+  }
+}
+
 void TermView::send_bytes(const std::string& data) {
   if (session_) session_->write(data);
 }
@@ -345,6 +406,10 @@ void TermView::on_key(WPARAM key, LPARAM flags) {
   }
   if (control && shift && (key == 'V')) {
     paste();
+    return;
+  }
+  if (control && shift && (key == 'A')) {
+    select_all();
     return;
   }
   if (control && key == 'L') {
@@ -411,6 +476,16 @@ LRESULT TermView::handle(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) 
     }
     case WM_ERASEBKGND:
       return 1;
+    case WM_PRINTCLIENT: {
+      // Lets the terminal be rendered into an arbitrary DC (screenshot tools,
+      // print preview) with exactly the same picture as on screen. The double
+      // buffered BackBuffer is bypassed because the target DC is not visible.
+      HDC dc = reinterpret_cast<HDC>(wparam);
+      RECT client{};
+      GetClientRect(hwnd, &client);
+      paint(dc, client);
+      return 0;
+    }
     case WM_SIZE:
       ensure_size();
       update_scrollbar();
@@ -451,6 +526,29 @@ LRESULT TermView::handle(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) 
     case WM_MOUSEWHEEL: {
       const int delta = GET_WHEEL_DELTA_WPARAM(wparam);
       scroll_lines(delta > 0 ? 3 : -3);
+      return 0;
+    }
+    case WM_RBUTTONDOWN:
+      // Handled, so DefWindowProc never synthesises WM_CONTEXTMENU behind our
+      // back (that would pop a second menu).
+      SetFocus(hwnd);
+      return 0;
+    case WM_RBUTTONUP: {
+      const int x = GET_X_LPARAM(lparam);
+      const int y = GET_Y_LPARAM(lparam);
+      // Keep an existing selection (that is what the user is about to copy);
+      // a right click outside of it starts from a clean slate.
+      const int packed = cell_from_point(x, y);
+      const int row = packed / 10000;
+      const int column = packed % 10000;
+      const bool single_line = sel_start_row_ == sel_end_row_;
+      const bool inside_selection =
+          sel_start_row_ >= 0 && row >= std::min(sel_start_row_, sel_end_row_) &&
+          row <= std::max(sel_start_row_, sel_end_row_) &&
+          (!single_line || (column >= std::min(sel_start_col_, sel_end_col_) &&
+                            column <= std::max(sel_start_col_, sel_end_col_)));
+      if (!inside_selection) clear_selection();
+      show_context_menu(x, y);
       return 0;
     }
     case WM_KEYDOWN:

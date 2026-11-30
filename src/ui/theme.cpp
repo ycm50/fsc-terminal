@@ -16,6 +16,7 @@ const Palette kDark{
     RGB(74, 144, 226),    // accent
     RGB(52, 100, 160),    // accent_dim
     RGB(58, 78, 110),     // selection
+    RGB(255, 255, 255),   // selection_text
     RGB(220, 220, 220),   // cursor
     RGB(232, 92, 92),     // danger
     RGB(96, 186, 122),    // success
@@ -25,8 +26,8 @@ const Palette kDark{
 const Palette kLight{
     RGB(255, 255, 255), RGB(246, 247, 249), RGB(238, 240, 244), RGB(210, 214, 222),
     RGB(32, 34, 38),    RGB(110, 116, 128), RGB(28, 110, 210),   RGB(150, 190, 235),
-    RGB(196, 219, 245), RGB(30, 30, 30),    RGB(198, 60, 60),    RGB(38, 140, 74),
-    RGB(248, 249, 251),
+    RGB(196, 219, 245), RGB(0, 0, 0),       RGB(30, 30, 30),    RGB(198, 60, 60),
+    RGB(38, 140, 74),    RGB(248, 249, 251),
 };
 
 bool g_dark = true;

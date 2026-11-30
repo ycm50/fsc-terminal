@@ -327,6 +327,13 @@ LRESULT MainWindow::on_session_notice(WPARAM wparam, LPARAM lparam) {
   log_msg("ui: session notice id=%s ok=%d msg=%s", notice->id.c_str(), notice->ok ? 1 : 0,
           notice->message.c_str());
   if (!notice->ok) {
+    if (Session* session = app_ ? app_->find_instance(notice->id) : nullptr) {
+      // Drop the dead shell and its buffered output now. The session object stays
+      // registered so the user's manual Reconnect command can reuse this tab.
+      session->stop();
+      session->set_title(ui::wide(session->server().label() + "（已断开）"));
+      sync_tab_titles();
+    }
     // Show which host failed right under the title; the message itself carries
     // the localised reason plus what was attempted.
     std::wstring detail;
@@ -399,7 +406,8 @@ void MainWindow::confirm_close_tab(size_t index) {
       return;
     }
     log_msg("ui: closing connection %s first", session->id().c_str());
-    session->stop();
+    // close_active_tab transfers ownership to the background reaper, which
+    // interrupts and releases the connection without blocking this window.
   }
 
   // Step 2: the page goes away only after the connection is released.
@@ -1093,9 +1101,13 @@ LRESULT MainWindow::handle(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam
         case kMenuImport: command_import(); return 0;
         case kMenuSettings: command_settings(); return 0;
         case kMenuQuit: PostMessageW(hwnd, WM_CLOSE, 0, 0); return 0;
-        case kMenuReconnect: {
+        // TermView's context menu forwards its own reconnect id.
+        case kMenuReconnect:
+        case TermView::kCommandReconnect: {
           if (Session* session = active_session()) {
             const std::string server_id = session->id();
+            // Reuse a failed tab/session after its worker is reaped; remove the
+            // old entry first so start_session creates a fresh connection.
             close_active_tab();
             open_server(server_id);
           }

@@ -182,6 +182,19 @@ void draw_text(HDC dc, const std::wstring& text, RECT rect, COLORREF color, HFON
   SelectObject(dc, previous);
 }
 
+void draw_monospace_run(HDC dc, const std::wstring& text, int x, int y, COLORREF color,
+                        HFONT font) {
+  if (text.empty()) return;
+  if (!font) font = default_font(false);
+  HGDIOBJ previous = SelectObject(dc, font);
+  SetBkMode(dc, TRANSPARENT);
+  SetTextColor(dc, color);
+  // One TextOutW call for the whole run: no clipping rectangle, no DT_ flags,
+  // so the origin is the run's cell origin and glyphs just advance from there.
+  TextOutW(dc, x, y, text.c_str(), static_cast<int>(text.size()));
+  SelectObject(dc, previous);
+}
+
 SIZE measure_text(HDC dc, const std::wstring& text, HFONT font) {
   SIZE size{0, 0};
   if (!font) font = default_font(false);

@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <string>
 
+#include "terminal/paste.h"
 #include "terminal/vt.h"
 
 namespace {
@@ -82,6 +83,20 @@ int main() {
   // Bracketed paste mode flag.
   parser.feed("\x1b[?2004h", 8);
   expect(screen.bracketed_paste(), "bracketed paste on");
+
+  // Clipboard text -> bytes on paste. A plain paste must send one CR per line
+  // break, otherwise the remote line discipline runs every line twice.
+  expect(fsc::normalize_paste_text("a\r\nb", false) == "a\rb", "paste: CRLF collapses to CR");
+  expect(fsc::normalize_paste_text("a\nb", false) == "a\rb", "paste: LF becomes CR");
+  expect(fsc::normalize_paste_text("a\rb", false) == "a\rb", "paste: lone CR kept");
+  expect(fsc::normalize_paste_text("a\r\n\r\n", false) == "a\r\r",
+         "paste: blank line preserved");
+  expect(fsc::normalize_paste_text("plain", false) == "plain", "paste: text untouched");
+  expect(fsc::normalize_paste_text("", false).empty(), "paste: empty stays empty");
+  // Bracketed paste hands the block to the application verbatim, so it keeps LF.
+  expect(fsc::normalize_paste_text("a\r\nb", true) == "a\nb",
+         "bracketed paste: CRLF collapses to LF");
+  expect(fsc::normalize_paste_text("a\rb", true) == "a\nb", "bracketed paste: CR becomes LF");
 
   if (failures == 0) {
     std::printf("test_vt: all checks passed\n");

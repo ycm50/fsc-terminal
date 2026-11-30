@@ -5,10 +5,12 @@
 #include <algorithm>
 #include <memory>
 
+#include <commctrl.h>
 #include <shellapi.h>
 #include <windowsx.h>
 
 #include "core/log.h"
+#include "core/path_input.h"
 #include "i18n/i18n.h"
 #include "ui/app.h"
 #include "ui/dialogs.h"
@@ -52,11 +54,160 @@ FilePanel::FilePanel(HWND parent, int id, Session* session, bool local_side)
                           0, 0, 400, 300, parent,
                           reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),
                           GetModuleHandleW(nullptr), nullptr);
-  if (hwnd_) SetWindowLongPtrW(hwnd_, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
+  if (hwnd_) {
+    SetWindowLongPtrW(hwnd_, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
+    create_path_edit(hwnd_, kPathEditId);
+  }
   row_height_ = ui::scale(24);
+  layout_path_edit();
   // The local pane starts empty: the user picks a folder, or uploads from the
   // remote pane's context menu (which opens the file picker directly).
+}
 
+// The path bar is a real EDIT: paths with blanks, quotes or CJK characters are
+// typed or pasted in, which a self drawn bar cannot accept.
+void FilePanel::create_path_edit(HWND parent, int id) {
+  path_edit_ = CreateWindowExW(
+      WS_EX_CLIENTEDGE, L"EDIT", L"",
+      WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL, 0, 0, 10, 10, parent,
+      reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), GetModuleHandleW(nullptr), nullptr);
+  if (!path_edit_) return;
+  SendMessageW(path_edit_, WM_SETFONT, reinterpret_cast<WPARAM>(ui::small_font()), TRUE);
+  // Enter commits, Esc reverts; both are handled in the subclass procedure so
+  // the panel's own key handling never sees them.
+  SetWindowSubclass(path_edit_, edit_proc, id, reinterpret_cast<DWORD_PTR>(this));
+  // No EM_SETCUEBANNER here: the program carries no Common-Controls 6 manifest,
+  // so the placeholder is painted by the subclass procedure instead.
+  SetWindowTextW(path_edit_, L"");
+  // Hidden until the user clicks an empty spot of the breadcrumb bar.
+  ShowWindow(path_edit_, SW_HIDE);
+}
+
+// Swaps the breadcrumb bar for the address box. Called when a click lands on
+// the blank part of the bar (a click on a crumb still navigates that level).
+void FilePanel::begin_edit_path() {
+  if (editing_path_ || !path_edit_) return;
+  editing_path_ = true;
+  hover_crumb_ = -1;
+  // Start from the normalised path so a small edit does not have to be retyped.
+  const std::wstring text = ui::wide(path_);
+  SetWindowTextW(path_edit_, text.c_str());
+  layout_path_edit();
+  ShowWindow(path_edit_, SW_SHOW);
+  SetFocus(path_edit_);
+  SendMessageW(path_edit_, EM_SETSEL, 0, -1);
+  InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+// Leaves edit mode. commit = false throws the draft away (Esc, focus loss).
+void FilePanel::end_edit_path(bool commit) {
+  if (!editing_path_) return;
+  editing_path_ = false;
+  if (path_edit_) ShowWindow(path_edit_, SW_HIDE);
+  InvalidateRect(hwnd_, nullptr, FALSE);
+  if (commit) commit_path_edit();
+}
+
+// Keeps the edit box in step with path_, without stomping on what the user is
+// typing right now (that would fight the caret on every repaint).
+void FilePanel::sync_path_edit() {
+  if (!path_edit_ || !editing_path_) return;
+  if (GetFocus() == path_edit_) return;
+  std::wstring text = ui::wide(path_);
+  if (local_side_ && text.empty()) text = i18n::t("file.this_pc");
+  if (!local_side_ && text.empty()) text = L"";
+  if (GetWindowTextLengthW(path_edit_) == static_cast<int>(text.size())) {
+    std::wstring current(static_cast<size_t>(text.size()) + 1, L'\0');
+    GetWindowTextW(path_edit_, current.data(), static_cast<int>(current.size()));
+    current.resize(static_cast<size_t>(text.size()));
+    if (current == text) return;
+  }
+  SetWindowTextW(path_edit_, text.c_str());
+}
+
+void FilePanel::focus_self() {
+  if (hwnd_) SetFocus(hwnd_);
+}
+
+void FilePanel::layout_path_edit() {
+  if (!path_edit_ || !hwnd_) return;
+  RECT client{};
+  GetClientRect(hwnd_, &client);
+  const int bar_height = ui::scale(kPathBarHeight);
+  const int top = ui::scale(28);
+  MoveWindow(path_edit_, ui::scale(6), top + ui::scale(3),
+             std::max(ui::scale(40), static_cast<int>(client.right) - ui::scale(12)),
+             std::max(ui::scale(18), bar_height - ui::scale(6)), TRUE);
+}
+
+// Applies whatever is in the edit box: typed paths (quotes included) go through
+// resolve_path_input, which also expands "~" on the remote side.
+void FilePanel::commit_path_edit() {
+  if (!path_edit_) return;
+  const int length = GetWindowTextLengthW(path_edit_);
+  std::wstring typed(static_cast<size_t>(length) + 1, L'\0');
+  GetWindowTextW(path_edit_, typed.data(), length + 1);
+  typed.resize(static_cast<size_t>(length));
+
+  if (local_side_ && typed == i18n::t("file.this_pc")) {
+    navigate_async("");
+    return;
+  }
+  const std::string path = resolve_path_input(ui::utf8(typed), local_side_, home_);
+  log_msg("files[%s]: typed path '%s' -> '%s'", local_side_ ? "local" : "remote",
+          ui::utf8(typed).c_str(), path.c_str());
+  navigate_async(path);
+}
+
+LRESULT CALLBACK FilePanel::edit_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam,
+                                      UINT_PTR id, DWORD_PTR ref) {
+  auto* self = reinterpret_cast<FilePanel*>(ref);
+  switch (message) {
+    case WM_KEYDOWN:
+      if (wparam == VK_RETURN) {
+        self->end_edit_path(true);
+        self->focus_self();
+        return 0;
+      }
+      if (wparam == VK_ESCAPE) {
+        self->end_edit_path(false);
+        self->focus_self();
+        return 0;
+      }
+      break;
+    case WM_CHAR:
+      // Enter/Esc also arrive as characters through TranslateMessage; eating
+      // them here stops the edit control from beeping.
+      if (wparam == VK_RETURN || wparam == VK_ESCAPE) return 0;
+      break;
+    case WM_SETFOCUS:
+      InvalidateRect(hwnd, nullptr, TRUE);
+      return DefSubclassProc(hwnd, message, wparam, lparam);
+    case WM_PAINT: {
+      const LRESULT result = DefSubclassProc(hwnd, message, wparam, lparam);
+      // Placeholder while the box is empty and unfocused, so an unused pane
+      // still explains what the field is for.
+      if (GetWindowTextLengthW(hwnd) == 0 && GetFocus() != hwnd) {
+        HDC dc = GetDC(hwnd);
+        RECT rect{};
+        GetClientRect(hwnd, &rect);
+        rect.left += ui::scale(4);
+        const ui::Palette& colors = ui::palette(ui::is_dark_theme());
+        ui::draw_text(dc, i18n::t("file.path_hint"), rect, colors.text_dim, ui::small_font(),
+                      DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        ReleaseDC(hwnd, dc);
+      }
+      return result;
+    }
+    case WM_KILLFOCUS:
+      // Leaving the box without Enter discards the draft and falls back to the
+      // breadcrumb bar: a click on a folder would otherwise navigate twice.
+      self->end_edit_path(false);
+      break;
+    default:
+      break;
+  }
+  return DefSubclassProc(hwnd, message, wparam, lparam);
 }
 
 FilePanel::~FilePanel() {
@@ -72,6 +223,8 @@ FilePanel::~FilePanel() {
 void FilePanel::set_session(Session* session) {
   session_ = session;
   session_id_ = session ? session->instance_id() : std::string();
+  // The home directory belongs to the connection, not to the panel.
+  home_.clear();
 }
 
 void FilePanel::refresh() {
@@ -151,16 +304,18 @@ void FilePanel::refresh() {
     }
   }
   sort_entries();
+  sync_path_edit();
   InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
 void FilePanel::navigate(const std::string& path) {
   log_msg("files[%s]: navigate '%s'%s", local_side_ ? "local" : "remote", path.c_str(),
-          path.empty() && local_side_ ? " (此电脑)" : "");
+          path.empty() && local_side_ ? " (this PC)" : "");
   path_ = path;
   scroll_ = 0;
   entries_.clear();
   selection_.clear();
+  sync_path_edit();
   refresh();
 }
 
@@ -176,10 +331,16 @@ void FilePanel::navigate_async(const std::string& path) {
   entries_.clear();
   selection_.clear();
   status_ = "正在读取…";
+  sync_path_edit();
   InvalidateRect(hwnd_, nullptr, FALSE);
 
   Session* session = session_;
-  if (!session) return;
+  if (!session) {
+    // No connection yet: say so instead of leaving "正在读取…" on screen.
+    status_ = ui::utf8(i18n::t("file.no_session"));
+    InvalidateRect(hwnd_, nullptr, FALSE);
+    return;
+  }
   const uint64_t ticket = ++request_;
   busy_ = true;
   if (worker_.joinable()) worker_.join();
@@ -193,15 +354,19 @@ void FilePanel::navigate_async(const std::string& path) {
     std::vector<std::string> perms;
     std::string error;
     std::string resolved = target;
+    std::string home;
 
     SftpClient* sftp = session->sftp();
     if (!sftp) {
       error = "无法建立 SFTP 通道";
     } else {
-      if (target == ".") {
-        std::string home;
-        if (sftp->home(&home, &error) && !home.empty()) {
-          resolved = home;
+      // The home directory is needed for "~" expansion as well as for the
+      // default view, so take it on every listing once it is not known yet.
+      if (home.empty()) {
+        std::string probe;
+        if (sftp->home(&probe, nullptr) && !probe.empty()) {
+          home = probe;
+          if (target == ".") resolved = home;
         }
       }
       std::vector<RemoteEntry> remote;
@@ -218,7 +383,7 @@ void FilePanel::navigate_async(const std::string& path) {
     if (request_ != ticket) return;  // a newer navigation superseded this one
 
     // Marshal the payload to the UI thread.
-    auto* payload = new RemoteListing{resolved, std::move(names), std::move(dirs),
+    auto* payload = new RemoteListing{resolved,  home,       std::move(names), std::move(dirs),
                                       std::move(sizes), std::move(times), std::move(perms), error};
     PostMessageW(hwnd_, kListDone, 0, reinterpret_cast<LPARAM>(payload));
   });
@@ -228,8 +393,10 @@ void FilePanel::apply_remote(const RemoteListing& listing) {
   entries_.clear();
   selection_.clear();
   status_ = listing.error;
+  if (!listing.home.empty()) home_ = listing.home;
   if (listing.error.empty()) {
     path_ = listing.path;
+    sync_path_edit();
     entries_.reserve(listing.names.size());
     for (size_t i = 0; i < listing.names.size(); ++i) {
       Entry entry;
@@ -275,7 +442,8 @@ void FilePanel::build_crumbs(HDC dc) {
 
   auto push = [&](const std::string& path, const std::wstring& label, bool is_last) {
     const SIZE text = ui::measure_text(dc, label, ui::small_font());
-    RECT rect{x, bar_top + ui::scale(2), x + text.cx + padding * 2, bar_top + bar_height - ui::scale(2)};
+    RECT rect{x, bar_top + ui::scale(2), x + text.cx + padding * 2,
+              bar_top + bar_height - ui::scale(2)};
     crumbs_.push_back(Crumb{rect, path, label});
     x = rect.right;
     if (!is_last) x += separator_width;
@@ -302,7 +470,7 @@ void FilePanel::build_crumbs(HDC dc) {
 
     std::string accumulated;
     if (normalised.size() >= 2 && normalised[1] == ':') {
-      // "A:" -> "应用盘 (A:)" style label, path becomes "A:\"
+      // "A:" -> the volume label plus the drive letter; the path stays "A:\".
       const std::string drive = normalised.substr(0, 2);
       accumulated = drive + "\\";
       wchar_t volume[MAX_PATH] = {};
@@ -313,12 +481,11 @@ void FilePanel::build_crumbs(HDC dc) {
           volume[0] != 0) {
         label = std::wstring(volume) + L" (" + ui::wide(drive) + L")";
       }
-      // Explorer style: 此电脑 › 应用盘 (A:) › path › components
-      push("", L"此电脑", false);
+      push("", i18n::t("file.this_pc"), false);
       const bool last = parts.size() <= 1;
       push(accumulated, label, last);
     } else {
-      push("", L"此电脑", false);
+      push("", i18n::t("file.this_pc"), false);
     }
     for (size_t i = 1; i < parts.size(); ++i) {
       accumulated += parts[i];
@@ -326,9 +493,9 @@ void FilePanel::build_crumbs(HDC dc) {
       push(accumulated, ui::wide(parts[i]), last);
       accumulated += "\\";
     }
-    if (crumbs_.empty()) push(path_, L"此电脑", true);
+    if (crumbs_.empty()) push(path_, i18n::t("file.this_pc"), true);
   } else {
-    // POSIX: "/" as 计算机, then each component; skip empty segments.
+    // POSIX: "/" as the machine root, then each component; skip empty segments.
     std::vector<std::string> parts;
     std::string current;
     for (char ch : path_) {
@@ -354,9 +521,9 @@ void FilePanel::paint_crumbs(HDC dc, const RECT& bar) {
   const ui::Palette& colors = ui::palette(ui::is_dark_theme());
   ui::fill_rect(dc, bar, colors.background);
   if (crumbs_.empty()) {
-    ui::draw_text(dc, L"未选择目录", RECT{bar.left + ui::scale(8), bar.top, bar.right, bar.bottom},
-                  colors.text_dim, ui::small_font(),
-                  DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    ui::draw_text(dc, i18n::t("file.no_folder"),
+                  RECT{bar.left + ui::scale(8), bar.top, bar.right, bar.bottom}, colors.text_dim,
+                  ui::small_font(), DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     return;
   }
   for (size_t i = 0; i < crumbs_.size(); ++i) {
@@ -368,7 +535,7 @@ void FilePanel::paint_crumbs(HDC dc, const RECT& bar) {
       ui::draw_rounded_rect(dc, pill, hot ? colors.border : colors.background_alt, ui::scale(5));
     }
     ui::draw_text(dc, crumb.label, crumb.rect,
-                  last ? colors.text : (hot ? colors.text : colors.text_dim), ui::small_font(),
+                  last || hot ? colors.text : colors.text_dim, ui::small_font(),
                   DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     if (!last) {
       // Separator chevron, like the Explorer address bar.
@@ -390,8 +557,18 @@ int FilePanel::crumb_at(int x, int y) const {
   return -1;
 }
 
+// True for the whole path bar strip: the blank part of it is the "type a path"
+// target, the crumb pills keep their own click behaviour.
+bool FilePanel::path_bar_hit(int x, int y) const {
+  RECT client{};
+  GetClientRect(hwnd_, &client);
+  const int top = ui::scale(28);
+  const int bottom = top + ui::scale(kPathBarHeight);
+  return x >= 0 && y >= top && y < bottom && x < static_cast<int>(client.right);
+}
+
 int FilePanel::entry_at(int y) const {
-  const int top = ui::scale(28 + kPathBarHeight);  // header + breadcrumb bar
+  const int top = ui::scale(28 + kPathBarHeight);  // header + path bar
   const int index = (y - top + scroll_) / row_height_;
   if (y < top) return -1;
   if (index < 0 || index >= static_cast<int>(entries_.size())) return -1;
@@ -399,7 +576,7 @@ int FilePanel::entry_at(int y) const {
 }
 
 void FilePanel::paint(HDC dc, const RECT& client) {
-  build_crumbs(dc);
+  if (!editing_path_) build_crumbs(dc);
   const ui::Palette& colors = ui::palette(ui::is_dark_theme());
   ui::fill_rect(dc, client, colors.background_panel);
 
@@ -410,7 +587,12 @@ void FilePanel::paint(HDC dc, const RECT& client) {
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
   RECT path_bar{0, ui::scale(28), client.right, ui::scale(28 + kPathBarHeight)};
-  paint_crumbs(dc, path_bar);
+  if (editing_path_) {
+    // The address box covers this strip and paints itself.
+    ui::fill_rect(dc, path_bar, colors.background_alt);
+  } else {
+    paint_crumbs(dc, path_bar);
+  }
 
   const int top = ui::scale(28 + kPathBarHeight);
   const int row_height = row_height_;
@@ -560,6 +742,28 @@ LRESULT FilePanel::handle(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
     }
     case WM_ERASEBKGND:
       return 1;
+    case WM_SIZE:
+      if (editing_path_) layout_path_edit();
+      InvalidateRect(hwnd, nullptr, FALSE);
+      return 0;
+    case WM_CTLCOLOREDIT: {
+      // The address box follows the theme like everything else; the default
+      // white edit would light up the dark pane.
+      const ui::Palette& colors = ui::palette(ui::is_dark_theme());
+      HDC dc = reinterpret_cast<HDC>(wparam);
+      SetTextColor(dc, colors.text);
+      SetBkColor(dc, colors.background);
+      // One brush per colour; the theme may flip at runtime, so recreate it
+      // when the colour changes instead of caching a single brush forever.
+      static HBRUSH brush = nullptr;
+      static COLORREF brush_color = 0;
+      if (!brush || brush_color != colors.background) {
+        if (brush) DeleteObject(brush);
+        brush = CreateSolidBrush(colors.background);
+        brush_color = colors.background;
+      }
+      return reinterpret_cast<LRESULT>(brush);
+    }
     case WM_PAINT: {
       PAINTSTRUCT ps;
       HDC dc = BeginPaint(hwnd, &ps);
@@ -573,9 +777,15 @@ LRESULT FilePanel::handle(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
       SetFocus(hwnd);
       const int crumb = crumb_at(GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam));
       if (crumb >= 0 && crumb < static_cast<int>(crumbs_.size())) {
+        // A crumb pill navigates that level, as before.
         const std::string target = crumbs_[static_cast<size_t>(crumb)].path;
         log_msg("files[%s]: crumb jump %s", local_side_ ? "local" : "remote", target.c_str());
         navigate_async(target);
+        return 0;
+      }
+      if (path_bar_hit(GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam))) {
+        // Blank part of the bar: turn it into an editable address box.
+        begin_edit_path();
         return 0;
       }
       const int index = entry_at(GET_Y_LPARAM(lparam));
@@ -610,10 +820,12 @@ LRESULT FilePanel::handle(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
       return 0;
     }
     case WM_MOUSEMOVE: {
-      const int hot_crumb = crumb_at(GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam));
-      if (hot_crumb != hover_crumb_) {
-        hover_crumb_ = hot_crumb;
-        InvalidateRect(hwnd, nullptr, FALSE);
+      if (!editing_path_) {
+        const int hot_crumb = crumb_at(GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam));
+        if (hot_crumb != hover_crumb_) {
+          hover_crumb_ = hot_crumb;
+          InvalidateRect(hwnd, nullptr, FALSE);
+        }
       }
       const int index = entry_at(GET_Y_LPARAM(lparam));
       if (index != hover_) {
@@ -659,6 +871,9 @@ LRESULT FilePanel::handle(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
         InvalidateRect(hwnd, nullptr, FALSE);
       } else if (control && wparam == 'C') {
         copy_selection_paths();
+      } else if (control && wparam == 'L') {
+        // Explorer's habit: Ctrl+L turns the breadcrumb bar into the address box.
+        begin_edit_path();
       }
       return 0;
     }

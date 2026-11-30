@@ -64,7 +64,11 @@ void ServerList::reload() {
       row.label = server->label();
       row.detail = server->user + "@" + server->host + ":" + std::to_string(server->port);
       row.depth = 1;
-      row.online = app_->find_session(server->id) != nullptr;
+      if (Session* current = app_->find_session(server->id)) {
+        row.online = current->connected() || current->phase() == Session::Phase::Pending;
+      } else {
+        row.online = false;
+      }
       rows_.push_back(row);
     }
   }

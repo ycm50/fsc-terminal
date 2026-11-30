@@ -122,12 +122,24 @@ bool Socket::set_timeout(int timeout_ms) {
   return true;
 }
 
+bool Socket::set_nonblocking(bool enabled) {
+  if (sock_ == INVALID_SOCKET) return false;
+  u_long value = enabled ? 1 : 0;
+  return ioctlsocket(sock_, FIONBIO, &value) == 0;
+}
+
 bool Socket::connect_to(const std::string& host, int port, int timeout_ms,
                         const std::string& proxy_type, const std::string& proxy_host,
                         int proxy_port, const std::string& proxy_user,
                         const std::string& proxy_password, bool remote_dns,
-                        std::string* error) {
+                        std::string* error,
+                        const std::shared_ptr<std::atomic<bool>>& cancelled,
+                        const std::shared_ptr<std::atomic<SOCKET>>& active_socket) {
   close();
+  if (cancelled && cancelled->load()) {
+    if (error) *error = "连接已取消";
+    return false;
+  }
 
   const bool via_proxy = !proxy_type.empty() && proxy_type != "none" && !proxy_host.empty();
   const std::string connect_host = via_proxy ? proxy_host : host;
@@ -141,7 +153,15 @@ bool Socket::connect_to(const std::string& host, int port, int timeout_ms,
   address.sin_port = htons(static_cast<unsigned short>(connect_port));
 
   sock_ = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+  if (active_socket) active_socket->store(sock_);
+  if (cancelled && cancelled->load()) {
+    close();
+    if (active_socket) active_socket->store(INVALID_SOCKET);
+    if (error) *error = "连接已取消";
+    return false;
+  }
   if (sock_ == INVALID_SOCKET) {
+    if (active_socket) active_socket->store(INVALID_SOCKET);
     if (error) *error = "socket() failed";
     return false;
   }
@@ -156,22 +176,37 @@ bool Socket::connect_to(const std::string& host, int port, int timeout_ms,
         *error = wsa_message(via_proxy ? "无法连接代理" : "无法连接主机", code);
       }
       close();
+      if (active_socket) active_socket->store(INVALID_SOCKET);
       return false;
     }
-    fd_set write_set;
-    fd_set error_set;
-    FD_ZERO(&write_set);
-    FD_ZERO(&error_set);
-    FD_SET(sock_, &write_set);
-    FD_SET(sock_, &error_set);
-    timeval timeout{timeout_ms / 1000, (timeout_ms % 1000) * 1000};
-    const int ready = select(0, nullptr, &write_set, &error_set, &timeout);
+    int ready = 0;
+    const ULONGLONG deadline = GetTickCount64() + static_cast<ULONGLONG>(timeout_ms);
+    do {
+      if (cancelled && cancelled->load()) {
+        if (error) *error = "连接已取消";
+        close();
+        if (active_socket) active_socket->store(INVALID_SOCKET);
+        return false;
+      }
+      fd_set write_set;
+      fd_set error_set;
+      FD_ZERO(&write_set);
+      FD_ZERO(&error_set);
+      FD_SET(sock_, &write_set);
+      FD_SET(sock_, &error_set);
+      const ULONGLONG remaining = deadline > GetTickCount64() ? deadline - GetTickCount64() : 0;
+      timeval slice{static_cast<long>(std::min<ULONGLONG>(remaining, 100) / 1000),
+                    static_cast<long>((std::min<ULONGLONG>(remaining, 100) % 1000) * 1000)};
+      ready = select(0, nullptr, &write_set, &error_set, &slice);
+      if (ready != 0) break;
+    } while (GetTickCount64() < deadline);
     if (ready <= 0) {
       if (error) {
         *error = ready == 0 ? std::string("连接超时（15 秒内没有响应）")
                             : wsa_message("等待连接时出错", WSAGetLastError());
       }
       close();
+      if (active_socket) active_socket->store(INVALID_SOCKET);
       return false;
     }
     int so_error = 0;
@@ -184,6 +219,7 @@ bool Socket::connect_to(const std::string& host, int port, int timeout_ms,
         *error = wsa_message(prefix, so_error);
       }
       close();
+      if (active_socket) active_socket->store(INVALID_SOCKET);
       return false;
     }
   }
@@ -195,13 +231,15 @@ bool Socket::connect_to(const std::string& host, int port, int timeout_ms,
 
   if (!via_proxy) return true;
 
+  bool ok = false;
   if (proxy_type == "http") {
-    return handshake_http(host, port, proxy_user, proxy_password, error);
+    ok = handshake_http(host, port, proxy_user, proxy_password, error);
+  } else if (proxy_type == "socks4") {
+    ok = handshake_socks4(host, port, remote_dns, error);
+  } else {
+    ok = handshake_socks5(host, port, proxy_user, proxy_password, remote_dns, error);
   }
-  if (proxy_type == "socks4") {
-    return handshake_socks4(host, port, remote_dns, error);
-  }
-  return handshake_socks5(host, port, proxy_user, proxy_password, remote_dns, error);
+  return ok;
 }
 
 bool Socket::handshake_http(const std::string& host, int port, const std::string& user,

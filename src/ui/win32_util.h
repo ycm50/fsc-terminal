@@ -41,6 +41,11 @@ void fill_rect(HDC dc, const RECT& rect, COLORREF color);
 void frame_rect(HDC dc, const RECT& rect, COLORREF color, int thickness = 1);
 void draw_text(HDC dc, const std::wstring& text, RECT rect, COLORREF color, HFONT font,
                UINT flags = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+// Monospace run drawing: every glyph is placed with its own advance instead of
+// being laid out by DrawText, so a run's text position can never be shifted by
+// the surrounding colour/selection groups.
+void draw_monospace_run(HDC dc, const std::wstring& text, int x, int y, COLORREF color,
+                        HFONT font);
 SIZE measure_text(HDC dc, const std::wstring& text, HFONT font);
 void draw_rounded_rect(HDC dc, const RECT& rect, COLORREF color, int radius);
 

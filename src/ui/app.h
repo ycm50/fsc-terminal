@@ -67,6 +67,8 @@ class Session {
   void connect_async(ReadyFn ready);
 
   void stop();
+  // Waits only for the connection worker, never for network I/O on the UI thread.
+  void wait_for_connect();
 
   // --- shell ------------------------------------------------------------
   void write(const std::string& data);
@@ -117,6 +119,13 @@ class Session {
   VtParser parser_;
   TermView* view_ = nullptr;
   std::thread connect_thread_;
+  std::shared_ptr<std::atomic<bool>> connect_cancelled_ =
+      std::make_shared<std::atomic<bool>>(false);
+  std::shared_ptr<std::atomic<SOCKET>> connect_socket_ =
+      std::make_shared<std::atomic<SOCKET>>(INVALID_SOCKET);
+  std::mutex connect_done_mutex_;
+  std::condition_variable connect_done_cv_;
+  bool connect_done_ = true;
 
   std::mutex queue_mutex_;
   std::deque<std::string> queue_;

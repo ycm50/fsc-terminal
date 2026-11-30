@@ -164,6 +164,7 @@ endfunction()
 fsc_test(test_crypto src/crypto/des.cpp src/crypto/md5.cpp src/crypto/base64.cpp
                      src/crypto/jrandom.cpp src/crypto/fs_crypto.cpp)
 fsc_test(test_json src/core/json.cpp)
+fsc_test(test_path)
 fsc_test(test_ssh_command src/core/ssh_command.cpp src/core/models.cpp src/core/json.cpp)
 fsc_test(test_vt src/terminal/vt.cpp src/terminal/screen.cpp)
 fsc_test(test_config src/core/json.cpp src/core/models.cpp src/core/paths.cpp src/core/secret.cpp

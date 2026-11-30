@@ -157,8 +157,12 @@ jobs:
           echo "prefix: $prefix"
           cxx="$prefix/bin/g++.exe"
           [ -x "$cxx" ] || cxx="$prefix/bin/clang++.exe"
+          # Route every C/C++ compile through sccache. Restoring C:\sccache alone
+          # does not activate it; without this launcher CMake invokes g++ directly
+          # and sccache reports zero requests, hits, and misses.
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
                 -DCMAKE_CXX_COMPILER="$cxx" \
+                -DCMAKE_CXX_COMPILER_LAUNCHER=sccache \
                 -DMINGW_PREFIX="$prefix" \
                 -DCMAKE_PREFIX_PATH="$prefix" \
                 -DCMAKE_RC_COMPILER="$prefix/bin/windres.exe"

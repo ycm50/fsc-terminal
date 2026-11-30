@@ -128,6 +128,10 @@ Table make_chinese() {
   table["file.done"] = L"完成";
   table["file.failed"] = L"失败：%s";
   table["file.confirm_delete"] = L"确定要删除 %s 吗？";
+  table["file.this_pc"] = L"此电脑";
+  table["file.path_hint"] = L"可直接输入路径，支持引号包裹";
+  table["file.no_session"] = L"尚未连接，无法浏览远程目录";
+  table["file.no_folder"] = L"未选择目录";
 
   // ---- monitor -----------------------------------------------------------
   table["monitor.cpu"] = L"CPU";
@@ -188,6 +192,7 @@ Table make_chinese() {
       L"Ctrl+T 新建标签    Ctrl+W 关闭标签\n"
       L"Ctrl+Tab 切换标签\n"
       L"Ctrl+Shift+C / Ctrl+Shift+V 复制 / 粘贴\n"
+      L"Ctrl+Shift+A 全选    右键 终端菜单\n"
       L"Ctrl+L 清屏    Ctrl+F 查找";
   return table;
 }

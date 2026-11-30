@@ -4,7 +4,9 @@
 // so libssh2 is driven in blocking mode over these sockets.
 #pragma once
 
+#include <atomic>
 #include <cstdint>
+#include <memory>
 #include <string>
 
 #include "core/win.h"
@@ -26,13 +28,16 @@ class Socket {
   bool connect_to(const std::string& host, int port, int timeout_ms,
                   const std::string& proxy_type, const std::string& proxy_host, int proxy_port,
                   const std::string& proxy_user, const std::string& proxy_password,
-                  bool remote_dns, std::string* error);
+                  bool remote_dns, std::string* error,
+                  const std::shared_ptr<std::atomic<bool>>& cancelled = {},
+                  const std::shared_ptr<std::atomic<SOCKET>>& active_socket = {});
 
   bool valid() const { return sock_ != INVALID_SOCKET; }
   SOCKET handle() const { return sock_; }
   void close();
 
   bool set_timeout(int timeout_ms);
+  bool set_nonblocking(bool enabled);
 
   // Raw IO helpers (return bytes transferred, or -1 on error).
   int recv_some(char* buffer, int length);
